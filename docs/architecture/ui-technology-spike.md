@@ -1,8 +1,8 @@
 # Shell UI technology spike: plan
 
-Status: planning only. Prepared at the owner's request on 2026-12-01 against
-`master` `4489a83`. No candidate has been built, run or measured for this
-document. Replacing Qt/QML in `arinn-shell` would amend
+Status: planning, with the stage A desk check done on 2026-12-01. Prepared at
+the owner's request on 2026-12-01 against `master` `4489a83`. No candidate has
+been built, run or measured. Replacing Qt/QML in `arinn-shell` would amend
 [ADR-0002](../adr/0002-component-boundaries.md) and
 [ADR-0019](../adr/0019-design-handoff-contract.md); that is an owner decision
 ([ADR-0037](../adr/0037-agent-autonomy-and-owner-gated-decisions.md)). This plan
@@ -107,20 +107,18 @@ Stage A checks feasibility on paper; stage B demonstrates the starred ones.
 | --- | --- | --- | --- | --- |
 | Q | **Baseline:** current Qt shell | nothing | known behaviour | measured with the same scenario for comparison |
 | QR | **Qt/QML with CXX-Qt:** QML kept, C++ models rewritten in Rust using `arinn-protocol` and `zbus` | the C++ layer only | one language with the daemon; shared types; migration one catalog at a time | CXX-Qt is pre-1.0; Qt focus and test issues remain |
-| W | **Web UI:** TypeScript in a native host. Host variants: Tauri (WebKitGTK, Rust side) and Electron or CEF (Chromium) | QML and C++ | largest ecosystem; existing spatial navigation libraries; Playwright tests; the design prototypes are already HTML | WebKitGTK GPU performance at 4K; Chromium memory; native glue for memfd frames and cursor; [ADR-0019](../adr/0019-design-handoff-contract.md) rejected shipping the HTML prototype |
 | F | **Flutter** (Dart) with a Rust bridge for D-Bus | QML and C++ | built-in focus traversal designed for TV; deterministic widget and golden tests; overlaps the [Android TV plan](android-tv-plan.md) | third language; the Linux embedder is GTK-based; Wayland/X11 behaviour on the HTPC |
+| K | **Compose Multiplatform** (Kotlin) on desktop, with Compose for TV on Android; a Rust bridge for D-Bus | QML and C++ | Google's TV toolkit on Android; one UI language for Linux and Android TV | Compose Desktop runs on AWT and the JVM: Wayland support, memory, start time |
 | S | **Slint** (Rust) | QML and C++ | one language with the daemon; declarative like QML; no Qt ABI floor | no spatial navigation out of the box; limited effects for the light field; smaller ecosystem |
+
+A web UI (TypeScript in Tauri, Electron or CEF) was listed in the first draft
+and rejected by the owner on 2026-12-01; it is not evaluated. Compose
+Multiplatform was added by the owner on the same day.
 
 GTK4, iced, egui and Godot are not planned candidates: GTK4 targets desktop
 patterns that conflict with the custom TV design, iced and egui lack mature
 animation and text input, and Godot fits poorly with input methods and system
-integration. The owner may add a candidate before stage A.
-
-The Web candidate has a head start because the Hearth light, music and library
-prototypes in `docs/design/prototypes/` are HTML. Reusing their CSS or layout is
-allowed and is recorded as a separate line in the results, so the comparison
-shows both the head start and the cost without it. Prototype JavaScript state
-never becomes a shell backend (spec §15).
+integration.
 
 ## Vertical slice
 
@@ -164,27 +162,28 @@ step lands on the expected item, and no step takes longer than the budget below.
 
 ## Measurements and proposed thresholds
 
-The thresholds are proposals for the owner to confirm or change before stage B.
+The owner accepted these thresholds on 2026-12-01 and set the memory ceiling.
 
 | Criterion | Measurement | Proposed threshold |
 | --- | --- | --- |
 | Input to focus | the [performance harness](performance-harness.md) method, ported per candidate; warm Home | p95 ≤ 50 ms (spec §6.5) |
 | Frame time | frame presentation intervals during focus movement with the light field animating | p95 ≤ 16.7 ms at 60 Hz (spec §6.5) |
 | Cold start | process start to `Shell1.connected` answering | recorded; no budget in the specification |
-| Memory and CPU | RSS and CPU idle and after 10 minutes of the robustness script | recorded; the owner sets an acceptable ceiling |
+| Memory and CPU | RSS and CPU idle and after 10 minutes of the robustness script | RSS ≤ 500 MB after 10 minutes; CPU recorded |
 | Focus correctness | the robustness script | zero focus losses |
 | Test determinism | the slice's automated tests, 50 consecutive headless runs in the CI image | zero failures; median run time recorded |
 | Visual fidelity | slice states at 1080p and 4K against the Hearth light screenshots; owner review | owner acceptance |
 | Integration | every starred obligation, on KDE Plasma 6/Wayland and XFCE/X11 | all demonstrated |
-| Delivery speed | the same agent and model implement one extra screen (Downloads list from fixtures) from a fixed brief, after the slice exists; record wall time, iterations, review findings and lines | clearly faster than the baseline; proposed: at most half the baseline time |
+| Delivery speed | the same agent and model implement one extra screen (Downloads list from fixtures) from a fixed brief, after the slice exists; record wall time, iterations, review findings and lines | at most half the baseline time |
 | Migration cost | components to rewrite and whether shell and candidate can coexist during migration | reported, not scored |
 | Packaging | install footprint, runtime dependencies, version-floor behaviour on Arch and Debian | reported |
-| Licensing | the licence of every runtime dependency against `GPL-3.0-or-later` | owner decision |
-| Android TV fit | informational for [#198](https://github.com/LimeBeck/arinn/issues/198) | weighted only if the owner says so |
+| Licensing | the licence of every runtime dependency against `GPL-3.0-or-later` | owner decision per candidate after stage A |
+| Android TV fit | how much of the slice runs unchanged in an Android TV build, and what the Android host needs ([#198](https://github.com/LimeBeck/arinn/issues/198)) | weighted: the owner decided on 2026-12-01 that Android TV fit counts in the decision |
 
-Target-device measurements run on the owner's HTPC only with explicit owner
-permission. Offscreen numbers validate a port of the harness; they never
-qualify performance.
+The owner runs the target-device measurements on the HTPC himself, from
+written instructions prepared at stage C (decided 2026-12-01). Agents do not
+run them. Offscreen numbers validate a port of the harness; they never qualify
+performance.
 
 ## Stages
 
@@ -192,8 +191,43 @@ qualify performance.
 | --- | --- | --- |
 | A: desk check | For each candidate, check every obligation for a known blocker: Wayland and X11 support, window app id, memfd image import, cursor hiding, input methods, GPU path on the HTPC's driver, licences, CI image impact. No code. | A table of blockers and unknowns per candidate. The owner selects at most two alternatives for stage B; QR may be one of them |
 | B: slice | Build the slice for each selected candidate and port the measurement and robustness scripts. Run them offscreen in the CI image. Measure the baseline Q with the same scripts. | Reproducible build steps, test results, the delivery-speed task, offscreen numbers |
-| C: target | With owner permission, measure Q and each candidate on the HTPC at 4K60 on KDE Plasma 6/Wayland and on XFCE/X11; owner visual review | Target report with raw samples and environment |
+| C: target | Agents prepare step-by-step measurement instructions and packaged builds; the owner measures Q and each candidate on the HTPC at 4K60 on KDE Plasma 6/Wayland and on XFCE/X11 and reviews the visuals | Target report with raw samples and environment |
 | D: decision | Consolidate results and a migration outline | Either a Proposed ADR that amends ADR-0002 and ADR-0019 with a migration plan, or a Proposed ADR that records keeping Qt (optionally adopting QR); the owner decides |
+
+## Stage A results (2026-12-01)
+
+Desk check only: public documentation, release notes and issue trackers read
+on 2026-12-01. Nothing was built or run. "To confirm" marks a claim stage B
+must demonstrate before relying on it.
+
+| Obligation or factor | QR: Qt/QML + CXX-Qt | F: Flutter | K: Compose Multiplatform | S: Slint |
+| --- | --- | --- | --- | --- |
+| KDE Plasma 6/Wayland | Native, as today | Native through the GTK embedder. Frame cadence comes from a fixed 60 Hz timer, not `wl_surface.frame`; no presentation feedback; open resize and lock-up bugs ([flutter#191245](https://github.com/flutter/flutter/issues/191245)) | Stock runtime runs through XWayland: the JetBrains Runtime Wayland toolkit cannot host Skiko's surface ([SKIKO-1147](https://youtrack.jetbrains.com/issue/SKIKO-1147)); the known workaround renders in software | Native through winit |
+| XFCE/X11 | Native | GTK X11 path, with its own VSync handling | Native AWT X11 | Native through winit |
+| Window identity `org.arinn.Shell` | As today | GTK application id and program class; to confirm | Under X11 and XWayland, KWin sees `WM_CLASS`; AWT sets it from the main class unless overridden, so an override is needed; to confirm | `slint::set_xdg_app_id` sets the Wayland app id and X11 class ([docs](https://docs.slint.dev/latest/docs/rust/slint/fn.set_xdg_app_id)) |
+| D-Bus and `arinn-protocol` | Rust objects with `zbus` and `arinn-protocol` exposed to QML | Rust through a Dart–Rust bridge | Rust through generated Kotlin bindings (for example UniFFI), or a JVM D-Bus library | Rust directly |
+| memfd Activity frame | Rust reads the descriptor; QML image provider (bound since CXX-Qt 0.9) | Rust reads; pixel-buffer texture or in-memory image | Rust reads; Skia image | Rust reads; `SharedPixelBuffer` image |
+| D-pad directional focus | Hand-written, as today (ADR-0076) | Arrow keys bound to `DirectionalFocusIntent` by default; custom `FocusTraversalPolicy` per group ([docs](https://api.flutter.dev/flutter/widgets/DirectionalFocusIntent-class.html)) | Two-dimensional traversal through `focusProperties` and `moveFocus` ([docs](https://developer.android.com/develop/ui/compose/touch-input/focus/focus-traversal)); Compose Multiplatform desktop documents Tab only, so arrow keys need binding; to confirm | Tab traversal only; directional navigation must be written |
+| Light field and effects | As today | Fragment shaders and image filters | Skia runtime shaders and blur | Blur since 1.19 (November 2026); custom shaders to check |
+| Cursor hiding in D-pad mode | As today | Pointer cursor `none` | Blank AWT cursor or pointer icon | `mouse-cursor: none` |
+| RSS ≤ 500 MB | Baseline to measure | Dart AOT; small idle footprint reported by third-party benchmarks; to measure | Main risk: JVM Compose apps are reported at 220–250 MB for an empty window and above 600 MB for large apps; GraalVM native image does not support the JetBrains Runtime | Small native footprint; to measure |
+| Android TV fit (weighted) | Medium: Qt for Android exists; CXX-Qt does not test Android, but CMake builds are reported ([cxx-qt#1251](https://github.com/KDAB/cxx-qt/issues/1251)) | High: Android is a primary Flutter target; the same Dart UI runs | High: Compose for TV (`androidx.tv:tv-material` 1.1.0, stable since May 2026) is Google's TV toolkit; its TV components are Android-only, so shared code stops at Compose foundation | Medium: Android through `NativeActivity`, API 26+; directional focus still custom |
+| Licences of main runtime parts (owner decision) | Qt: LGPL-3.0 or GPL; CXX-Qt: MIT OR Apache-2.0 | Flutter, Dart: BSD-3-Clause; GTK: LGPL | Kotlin, Compose: Apache-2.0; Skia: BSD-3-Clause; JetBrains Runtime: GPL-2.0 with Classpath Exception | Slint: GPL-3.0-only, royalty-free or commercial; the GPL option makes the shell binary GPL-3.0-only |
+| Maturity | CXX-Qt 0.10 (August 2026); its README still calls the API changing; build API stable since 0.8 | Linux embedder maintained by Canonical, lead desktop maintainer since 2026 | Desktop is stable from JetBrains; Linux Wayland is the gap | 1.19.1 (November 2026), stable 1.x |
+| CI image and toolchain | Shell build gains Cargo; Rust already in the image | Flutter SDK in the image | JDK or JetBrains Runtime and Gradle | Rust only |
+| Languages after migration | QML, Rust, minimal C++ glue | Dart, Rust | Kotlin, Rust | Slint, Rust |
+| Work kept | All QML and QML tests | None of the UI | None of the UI | None of the UI |
+
+**Blockers found:** none rules a candidate out on paper.
+
+**Main risks to test first in stage B:**
+
+- QR: none new; Qt's focus and offscreen-test issues remain by design.
+- F: frame pacing on Linux against the 16.7 ms p95 budget; measure the light
+  field animation first.
+- K: XWayland on KDE Plasma 6 (scaling, activation and the GPU path through
+  AWT) and the 500 MB ceiling on the JVM; measure both first.
+- S: writing directional focus and the light field without custom shaders.
 
 ### Proposed decision rule
 
@@ -202,8 +236,10 @@ Switch the shell technology only if one candidate:
 1. meets both spec §6.5 budgets on the HTPC;
 2. passes the robustness script and 50 test runs without a failure;
 3. demonstrates every starred obligation on both MVP platforms;
-4. clearly beats the baseline in the delivery-speed task; and
-5. has a migration cost the owner accepts.
+4. takes at most half the baseline time in the delivery-speed task;
+5. stays within 500 MB RSS; and
+6. has a migration cost the owner accepts, weighed together with its Android TV
+   fit.
 
 Otherwise keep Qt/QML. If QR passed its slice, propose migrating the C++
 catalogs to Rust one at a time.
@@ -219,18 +255,28 @@ catalogs to Rust one at a time.
   records the finding.
 - Private buses, synthetic data and neutral fixtures only. No real URLs, titles,
   tokens or personal paths in code, logs or evidence (spec §13).
-- No operator test on a real desktop, TV or HTPC without explicit owner
-  permission.
+- No operator test on a real desktop, TV or HTPC by an agent; stage C
+  measurements are run by the owner.
 - Every result records the commit, toolchain and library versions, renderer and
   GPU, platform and session type. A case that was not run is marked *not run*
   with the reason.
 - After stage D, spike code is removed from `master` or kept on an archived
   branch; the decision record links the evidence.
 
-## Decisions for the owner
+## Owner decisions
 
-- Confirm or change the candidate list, then select the stage B candidates.
-- Confirm or change the proposed thresholds, including memory and CPU ceilings.
-- Decide whether Android TV fit carries weight.
-- Decide licence acceptability of each candidate's runtime dependencies.
-- Grant or refuse permission for the stage C measurements on the HTPC.
+Recorded on 2026-12-01:
+
+- Candidates are selected for stage B only after stage A.
+- The web UI candidate is rejected; Compose Multiplatform is added.
+- The measurement thresholds are accepted; the memory ceiling is 500 MB RSS
+  after 10 minutes of navigation.
+- Android TV fit carries weight in the decision.
+- Licences are decided per candidate after stage A.
+- The owner runs the stage C measurements on the HTPC himself from prepared
+  instructions.
+
+## Open decisions for the owner
+
+- Select at most two candidates for stage B from QR, F, K and S.
+- Accept or refuse the licences of the selected candidates.

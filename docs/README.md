@@ -19,6 +19,10 @@
 | [Session lifecycle](architecture/session-lifecycle.md) | Lock, sleep and session shutdown |
 | [Plugin API](plugin-api/README.md) | Production XML, SDK semantics, [media and download extensions](plugin-api/mvp-extensions.md) |
 
+## Proposals
+
+[Shell UI technology spike](architecture/ui-technology-spike.md): planned comparison of Qt/QML with alternative shell technologies; no decision.
+
 ## Phase 1 progress
 
 [Implementation record](architecture/phase-1-progress.md): completed foundations, verification and remaining runtime work.

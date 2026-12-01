@@ -1,0 +1,1 @@
+- Document a bounded spike plan for comparing the Qt/QML shell with alternative UI technologies (Qt/QML with CXX-Qt, a web UI, Flutter, Slint): the fixed daemon and platform boundary, the obligations of any shell, one vertical slice, measurements, proposed thresholds and owner decisions ([plan](docs/architecture/ui-technology-spike.md)); nothing is built, measured or decided.

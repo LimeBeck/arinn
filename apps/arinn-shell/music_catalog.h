@@ -180,7 +180,9 @@ private:
       m_facet = QStringLiteral("albums"), m_parent, m_search, m_next;
   quint64 m_commandTicket = 0, m_epoch = 0, m_registryTicket = 0,
           m_pageTicket = 0, m_stateTicket = 0, m_catalogueRevision = 0,
-          m_pageRevision = 0, m_commandEpoch = 0;
+          m_pageRevision = 0;
+  // The source a command in flight writes to.
+  QString m_commandProvider, m_commandGeneration;
   bool m_commandBusy = false, m_pageBusy = false, m_registryBusy = false,
        m_stateBusy = false;
   bool m_activeBusy = false, m_commandWaitingRefresh = false,

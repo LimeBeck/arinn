@@ -51,6 +51,7 @@ public:
   QHash<QString, QJsonObject> states;
   QHash<QString, QString> stateErrors;
   QHash<QString, int> pageReads;
+  QHash<QString, int> stateReads;
   // Entries per "provider/facet"; a facet without its own uses one track.
   QHash<QString, QJsonArray> pages;
   // With a page size, those entries come in pages with tokens "p<n>"; the
@@ -111,6 +112,7 @@ public:
       answer(bus, message.createReply(QString::fromUtf8(QJsonDocument(states.value(id)).toJson(QJsonDocument::Compact))), commandDelay);return true;
     }
     if (member == QLatin1String("GetState")) {
+      ++stateReads[id];
       if (stateErrors.contains(id)) {
         const auto code = stateErrors.value(id);
         bus.send(message.createErrorReply(QStringLiteral("org.arinn.Error1.") + code, code));
@@ -245,6 +247,7 @@ private slots:
     daemon.states.clear();
     daemon.stateErrors.clear();
     daemon.pageReads.clear();
+    daemon.stateReads.clear();
     daemon.pages.clear();
     daemon.pageSize = 0;
     daemon.conflicts = 0;
@@ -928,6 +931,43 @@ private slots:
     catalog.choose(QStringLiteral("second"));
     QTRY_COMPARE_WITH_TIMEOUT(catalog.state().value("account").toString(),
                               QStringLiteral("second-account"), 2000);
+    QVERIFY(catalog.transportBusy());
+    // Back on the source the command writes to, its state is not read until
+    // the command settles (Codex review of #920).
+    catalog.choose(QStringLiteral("first"));
+    const auto reads = daemon.stateReads.value("first");
+    QTest::qWait(1500);
+    QVERIFY(catalog.transportBusy());
+    QCOMPARE(daemon.stateReads.value("first"), reads);
+    QTRY_VERIFY_WITH_TIMEOUT(!catalog.transportBusy(), 5000);
+    QTRY_COMPARE(catalog.state().value("account").toString(), QStringLiteral("first-account"));
+  }
+  // Codex review of #920: a transport command for the active source held back
+  // the state read of another source shown in the room.
+  void aTransportCommandForTheActiveSourceLeavesTheShownOneReadable() {
+    daemon.providers = {{"first", "First music", "g1"}, {"second", "Second music", "g1"}};
+    auto playing = state({}, "first-account");
+    playing["actions"] = QJsonArray{"pause"};
+    playing["session"] = "s1";
+    daemon.states.insert("first", playing);
+    daemon.states.insert("second", state({}, "second-account"));
+    daemon.active = QString::fromUtf8(
+        QJsonDocument(QJsonObject{{"provider_id", "first"}, {"generation", "g1"}, {"state", playing}})
+            .toJson(QJsonDocument::Compact));
+    DaemonElsewhere elsewhere(daemon);
+    QVERIFY(elsewhere.ok());
+    MusicCatalog catalog;
+    QTRY_COMPARE(catalog.sources().size(), 2);
+    QTRY_VERIFY(catalog.activeReads() > 0);
+    catalog.choose(QStringLiteral("second"));
+    QTRY_COMPARE(catalog.state().value("account").toString(), QStringLiteral("second-account"));
+    daemon.states.insert("second", state({}, "second-updated"));
+    daemon.commandDelay = 4000;
+    catalog.transport(QStringLiteral("pause"));
+    QVERIFY(catalog.transportBusy());
+    catalog.refresh();
+    QTRY_COMPARE_WITH_TIMEOUT(catalog.state().value("account").toString(),
+                              QStringLiteral("second-updated"), 2000);
     QVERIFY(catalog.transportBusy());
     QTRY_VERIFY_WITH_TIMEOUT(!catalog.transportBusy(), 5000);
   }

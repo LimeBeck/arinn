@@ -431,11 +431,11 @@ void MusicCatalog::choose(const QString &id) {
   readState();
 }
 void MusicCatalog::readState() {
-  // Only a command to the shown source holds its state read back; one still
-  // settling for a source chosen before does not (ADR-0147, SY-08).
+  // Only a command that writes to the shown source holds its state read
+  // back; one for another source does not (ADR-0147, SY-08).
   if (m_path.isEmpty() || m_generation.isEmpty() || m_stateBusy ||
       (m_commandBusy && !m_commandWaitingRefresh &&
-       m_commandEpoch == m_epoch))
+       m_commandProvider == m_sourceId && m_commandGeneration == m_generation))
     return;
   m_stateBusy = true;
   const auto epoch = m_epoch, ticket = ++m_stateTicket;
@@ -749,7 +749,6 @@ void MusicCatalog::send(const QString &action, const QString &entity,
   m_stateBusy = false;
   emit statusChanged();
   const auto epoch = m_epoch, commandTicket = ++m_commandTicket;
-  m_commandEpoch = epoch;
   const bool unlock = action == QLatin1String("unlock");
   const QJsonObject payload{
       {"request_id", QUuid::createUuid().toString(QUuid::WithoutBraces)},
@@ -767,6 +766,8 @@ void MusicCatalog::send(const QString &action, const QString &entity,
                  QJsonDocument(payload).toJson(QJsonDocument::Compact));
   const auto provider = active ? m_activeId : m_sourceId,
              oldSession = state.value("session").toString();
+  m_commandProvider = provider;
+  m_commandGeneration = generation;
   auto *pending = new QDBusPendingCallWatcher(
       QDBusConnection::sessionBus().asyncCall(message, 5500), this);
   connect(pending, &QDBusPendingCallWatcher::finished, this,

@@ -38,8 +38,10 @@ use the existing library launch route. See
 Reads are asynchronous. `GetLibrary` is paged. A repeated page token, a page
 generation other than the provider's, a revision that is not the first page's,
 an invalid item, or a parent that is missing or cyclic drops that provider. A
-revision starts at 1. If every ready library provider fails, the state is
-`error`. A library provider that is not `ready` makes the state `unavailable`.
+revision starts at 1. If every ready library provider fails before a complete
+catalogue was shown, the state is `error`; after that, a failed refresh keeps
+the shown catalogue and its state, and the next signal or the fallback timer
+retries (ADR-0147). A library provider that is not `ready` makes the state `unavailable`.
 No library provider is `empty`. The daemon disappearing is `unavailable`.
 
 An unavailable backend is still read. Entries with `available` false stay in

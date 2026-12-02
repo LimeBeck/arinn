@@ -1089,17 +1089,22 @@ void LibraryCatalog::finishCatalog(const std::shared_ptr<Catalog> &catalog,
     refresh();
     return;
   }
+  // A failed refresh keeps a complete catalogue that is already shown; the
+  // next signal or the fallback timer retries (ADR-0147, SY-07).
+  const auto shown = m_loaded && m_connected && !m_error && !m_unreachable;
   m_loaded = true;
   m_connected = true;
   const auto everyProviderFailed =
       !catalog->providers.isEmpty() &&
       catalog->failed >= catalog->providers.size();
   if (!success || everyProviderFailed) {
-    m_error = true;
-    m_unreachable = false;
-    m_items.clear();
-    m_hierarchies.clear();
-    m_collections.clear();
+    if (!shown) {
+      m_error = true;
+      m_unreachable = false;
+      m_items.clear();
+      m_hierarchies.clear();
+      m_collections.clear();
+    }
   } else if (catalog->providers.isEmpty() && catalog->sawLibrary) {
     m_error = false;
     m_unreachable = true;

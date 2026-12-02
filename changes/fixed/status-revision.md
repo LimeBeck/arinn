@@ -1,0 +1,1 @@
+- `Daemon1.Status` reports a revision that starts at 1 and increases whenever the reported status changes, instead of always 0, so clients can order status reads (ADR-0147, SY-05).

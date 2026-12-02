@@ -42,7 +42,7 @@ Each item was checked against the code at the audited commit. IDs are local to t
 | SY-04 | `crates/arinnd/src/runtime.rs` (`watch_browser`, `watch_applications`), `runtime/media_routing.rs` (`watch_media`) | Signals are sent only when the catalogue revision changes. A backend flip to `degraded`, a read error (`failed` records `last_error`) or recovery at the same revision reaches no client | Every visible change is signalled |
 | SY-05 | `platform/kde/bridge.rs` (`Platform::status`) | `Status.revision` is always 0 and `Daemon1.Changed` has no arguments, so a client cannot order status reads | Monotonic revision |
 | SY-06 | `docs/plugin-api/operation1.xml` (`Get` result `a(sss)`) | A finished operation does not say from which revision its effect is visible; clients schedule extra reads and guess | Commands report visibility (ADR-0147) |
-| SY-07 | `apps/arinn-shell/library_catalog.cpp` (`LibraryCatalog::finishCatalog`) | A failed refresh clears items, hierarchies and collections | Keep the last complete snapshot |
+| SY-07 | `apps/arinn-shell/library_catalog.cpp` (`LibraryCatalog::finishCatalog`) | A failed refresh clears items, hierarchies and collections. `DownloadCatalog` does the same, and its tests assert it; it changes with its migration in step 2 | Keep the last complete snapshot |
 | SY-08 | `apps/arinn-shell/music_catalog.cpp` (`MusicCatalog::choose`) | Switching the music source resets the page, state and active flags but not `m_commandBusy`; `readState` then returns early, and the new source's state and transport stay blocked until the old command settles (up to about 5.5 s) | Generation change resets pending work |
 | SY-09 | `apps/arinn-shell/music_catalog.cpp` (`MusicCatalog::readActive`) | A refresh requested while a read is in flight is dropped instead of being coalesced into a follow-up read; the post-command refresh waits for the next timer tick | Coalesce, do not drop |
 | SY-10 | `plugins/desktop/src/main.rs` (discovery loop) | A discovery error becomes an empty application map (`unwrap_or_default`) and is published as a new revision | Failures never erase state |
@@ -85,12 +85,12 @@ Each step is one or more ordinary tasks (one issue, one branch, one pull request
 | Step | Scope | Contract change | Depends on | Status |
 | --- | --- | --- | --- | --- |
 | 0 | Accept ADR-0147; update specification §9.3–§9.5 and the implementation baseline; add *Amended by* links to ADR-0020 and ADR-0122 | No | Owner | Done in [#914](https://github.com/LimeBeck/arinn/pull/914) |
-| 1a | SY-07: `LibraryCatalog` keeps the last complete snapshot on failure | No | 0 | Not started |
-| 1b | SY-08, SY-09: `MusicCatalog` resets command state on source change and coalesces active reads | No | 0 | Not started |
-| 1c | SY-04: daemon signals provider info changes at an unchanged revision | No | 0 | Not started |
-| 1d | SY-05: a real, monotonic status revision in `Platform::status` | No | 0 | Not started |
-| 1e | SY-10: desktop provider keeps the last good catalogue on discovery failure | No | 0 | Not started |
-| 1f | SY-12: map provider `Internal` to `Internal` | No | 1c (same file) | Not started |
+| 1a | SY-07: `LibraryCatalog` keeps the last complete snapshot on failure | No | 0 | In review: [#919](https://github.com/LimeBeck/arinn/pull/919) |
+| 1b | SY-08, SY-09: only a command for the shown source holds `MusicCatalog`'s state read back, and session reads are coalesced. Transport stays busy while an earlier command is in flight, because the daemon settles one transport at a time | No | 0 | In review: [#920](https://github.com/LimeBeck/arinn/pull/920) |
+| 1c | SY-04: daemon signals provider info changes at an unchanged revision | No | 0 | In review: [#915](https://github.com/LimeBeck/arinn/pull/915) |
+| 1d | SY-05: a real, monotonic status revision in `Platform::status`; signalling status changes stays in step 5a | No | 0 | In review: [#917](https://github.com/LimeBeck/arinn/pull/917) |
+| 1e | SY-10: desktop provider keeps the last good catalogue on discovery failure; reporting a degraded backend needs an SDK change and is not included | No | 0 | In review: [#918](https://github.com/LimeBeck/arinn/pull/918) |
+| 1f | SY-12: map provider `Internal` to `Internal` | No | 0; a trivial test-file merge with 1c | In review: [#916](https://github.com/LimeBeck/arinn/pull/916) |
 | 2 | `PublishedStateClient` and its tests; migrate `DownloadCatalog`, then one catalogue per pull request (media, library, browser, settings, browse, return association, system status, backend status) | No | 0 | Not started |
 | 3a | Music state signals in the SDK and the music protocol document; position as anchor | Yes (SDK, pre-stable music protocol) | 0; sequenced with [#707](https://github.com/LimeBeck/arinn/issues/707) | Not started |
 | 3b | Daemon music watcher on the shared pattern with `Daemon1.StateChanged` for `music` | No | 3a | Not started |

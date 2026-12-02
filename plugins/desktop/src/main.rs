@@ -11,7 +11,11 @@ use arinn_plugin_sdk::{
     platform::{WindowClient, WindowSnapshot},
     runtime::{self, Action, ApplicationHandler, ApplicationService, RegistrationContext},
 };
-use arinn_protocol::{production, validation::ErrorCode};
+use arinn_protocol::{
+    application::{Application, RunningApplication},
+    production,
+    validation::ErrorCode,
+};
 use futures_util::StreamExt;
 use std::{
     collections::BTreeMap,
@@ -193,13 +197,37 @@ impl ApplicationHandler for Handler {
         Box::pin(async move { self.shared.launches.cancel(&id).await })
     }
 }
+/// Where `synchronize` publishes the catalogue: the SDK service, or a
+/// recorder in tests.
+trait Catalogue: Send + Sync {
+    fn registrations(&self) -> watch::Receiver<Option<RegistrationContext>>;
+    fn replace(
+        &self,
+        applications: Vec<Application>,
+        running: Vec<RunningApplication>,
+    ) -> impl Future<Output = Result<(), ErrorCode>> + Send;
+}
+impl Catalogue for ApplicationService {
+    fn registrations(&self) -> watch::Receiver<Option<RegistrationContext>> {
+        ApplicationService::registrations(self)
+    }
+    fn replace(
+        &self,
+        applications: Vec<Application>,
+        running: Vec<RunningApplication>,
+    ) -> impl Future<Output = Result<(), ErrorCode>> + Send {
+        ApplicationService::replace(self, applications, running)
+    }
+}
+/// Starts from the catalogue found at startup; a scan only replaces it when it
+/// succeeds (ADR-0147, SY-10).
 async fn synchronize(
-    service: ApplicationService,
+    service: impl Catalogue,
     settings: Settings,
     shared: Arc<Shared>,
+    mut entries: BTreeMap<String, Entry>,
 ) -> Result<(), ErrorCode> {
     let mut registrations = service.registrations();
-    let mut entries = discover(settings.clone()).await.unwrap_or_default();
     loop {
         *shared.session.lock().unwrap() = None;
         service
@@ -294,7 +322,7 @@ async fn run() -> Result<(), ErrorCode> {
         .map_err(|_| ErrorCode::Internal)?;
     tokio::select! {
         result=runtime::run(service.clone())=>result.map_err(|_|ErrorCode::Unavailable),
-        result=synchronize(service,settings,shared)=>result,
+        result=synchronize(service,settings,shared,entries)=>result,
         _=tokio::signal::ctrl_c()=>Ok(()),
     }
 }
@@ -308,5 +336,71 @@ async fn main() {
             "{{\"level\":\"error\",\"component\":\"arinn-plugin-desktop\",\"operation\":\"runtime\",\"error\":\"{error}\"}}"
         );
         std::process::exit(1);
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    struct Recorder {
+        registrations: watch::Sender<Option<RegistrationContext>>,
+        published: Arc<Mutex<Vec<Vec<String>>>>,
+    }
+    impl Catalogue for Recorder {
+        fn registrations(&self) -> watch::Receiver<Option<RegistrationContext>> {
+            self.registrations.subscribe()
+        }
+        fn replace(
+            &self,
+            applications: Vec<Application>,
+            _: Vec<RunningApplication>,
+        ) -> impl Future<Output = Result<(), ErrorCode>> + Send {
+            self.published
+                .lock()
+                .unwrap()
+                .push(applications.into_iter().map(|a| a.id).collect());
+            std::future::ready(Ok(()))
+        }
+    }
+    struct Tree(PathBuf);
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    /// Codex review: a scan that failed right after a good startup scan used
+    /// to publish an empty catalogue until the platform client connected.
+    #[tokio::test]
+    async fn a_failed_scan_after_startup_keeps_the_startup_catalogue() {
+        let root =
+            std::env::temp_dir().join(format!("arinn-desktop-sync-{}", uuid::Uuid::new_v4()));
+        let _tree = Tree(root.clone());
+        std::fs::create_dir_all(root.join("user")).unwrap();
+        std::fs::write(
+            root.join("user/fixture.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Base\nExec=fixture %U\n",
+        )
+        .unwrap();
+        let settings = Settings {
+            roots: vec![root.join("user")],
+            locale: "C".into(),
+            desktops: vec!["KDE".into()],
+            executable_paths: vec!["/usr/bin".into()],
+        };
+        let startup = settings.discover().unwrap();
+        assert_eq!(startup.len(), 1);
+        let deep = (0..34).fold(root.join("user"), |path, i| path.join(format!("d{i}")));
+        std::fs::create_dir_all(deep).unwrap();
+        assert!(settings.discover().is_err());
+        let published = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Recorder {
+            registrations: watch::channel(None).0,
+            published: published.clone(),
+        };
+        let synchronizing = synchronize(recorder, settings, Arc::default(), startup.clone());
+        let _ = tokio::time::timeout(Duration::from_millis(300), synchronizing).await;
+        let published = published.lock().unwrap().clone();
+        let expected: Vec<String> = startup.values().map(|e| e.application.id.clone()).collect();
+        assert_eq!(published, vec![expected]);
     }
 }

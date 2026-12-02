@@ -135,7 +135,10 @@ because a timed-out side effect can already have happened.
 `Close` success means the platform accepted/dispatched the graceful close request,
 not that the window or application exited: a save dialog may keep it open.
 `Activate` success means dispatch to the specified window, not proof it gained
-focus; use later inventory to observe foreground state. A supported request may
+focus; use later inventory to observe foreground state. ADR-0147 changes this to
+success only when the window is observed active, otherwise `Timeout`; the
+contract here changes together with the adapters in step 6 of the
+[state synchronization plan](state-synchronization.md). A supported request may
 still fail with `PermissionDenied`, `Unavailable` or another normalized error.
 No success timer substitutes for a platform result. Both operations are currently
 non-cancellable and have no entity result refs. They do not kill a provider or its

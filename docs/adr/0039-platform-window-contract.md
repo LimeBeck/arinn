@@ -7,7 +7,7 @@
 - **Date:** 2026-09-28
 - **Deciders:** Delegated technical choice within owner-approved contract task #22
 - **Amends / Supersedes:** —
-- **Amended by / Superseded by:** —
+- **Amended by / Superseded by:** amended by [ADR-0147](0147-one-state-synchronization-model-on-every-boundary.md) (`Activate` success means observed activation)
 - **Specification:** §9, §10, §12, §17
 
 ## Context

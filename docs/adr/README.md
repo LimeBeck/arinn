@@ -38,7 +38,7 @@ The rules are defined by [ADR-0028](0028-documentation-governance.md). In short:
 | [0017](0017-navigation-design-boundary.md) | Local D-pad navigation and a separate design specification | Accepted | 0022, 0023, 0030 |
 | [0018](0018-demo-testing-gates.md) | Demo provider, shared contract suite and architecture gates | Accepted | 0020, 0023, 0033 |
 | [0019](0019-design-handoff-contract.md) | The design handoff as a separate presentation contract | Accepted | 0022, 0023, 0027, 0136 |
-| [0020](0020-dbus-contract-baseline.md) | D-Bus transport, identifiers and Plugin API reliability | Accepted | 0035, 0041 |
+| [0020](0020-dbus-contract-baseline.md) | D-Bus transport, identifiers and Plugin API reliability | Accepted | 0035, 0041, 0147 |
 | [0021](0021-plugin-runtime-ownership.md) | Transient systemd services and a separate Chrome native bridge | Accepted | 0038, 0042, 0089 |
 | [0022](0022-state-and-interaction-baseline.md) | Activity ownership, persistence and interaction state | Accepted | 0034, 0043 |
 | [0023](0023-mvp-product-clarifications.md) | Back, system sleep and the target HTPC | Accepted | 0030 |
@@ -57,7 +57,7 @@ The rules are defined by [ADR-0028](0028-documentation-governance.md). In short:
 | [0036](0036-parallel-development.md) | Parallel development by several agents | Accepted | 0037 |
 | [0037](0037-agent-autonomy-and-owner-gated-decisions.md) | Agent autonomy and owner-gated decisions | Accepted | 0068, 0072 |
 | [0038](0038-browser-launch-ownership.md) | Browser launch ownership | Accepted | 0043 |
-| [0039](0039-platform-window-contract.md) | Platform window snapshot and control contract | Accepted | — |
+| [0039](0039-platform-window-contract.md) | Platform window snapshot and control contract | Accepted | 0147 |
 | [0040](0040-kwin-inventory-transport.md) | Trusted KWin inventory transport and SDK registration context | Accepted | 0078 |
 | [0041](0041-independent-session-lifecycle-guard.md) | Daemon-independent session lifecycle guard | Accepted | — |
 | [0042](0042-opt-in-session-autostart.md) | Opt-in session autostart through packaged systemd user units | Accepted | 0077, 0107 |
@@ -139,7 +139,7 @@ The rules are defined by [ADR-0028](0028-documentation-governance.md). In short:
 | [0119](0119-explicit-browser-open-window.md) | Activate the browser window selected by the open command | Accepted | — |
 | [0120](0120-home-recent-library-additions.md) | Recently added library films and series on Home | Proposed | — |
 | [0121](0121-red-master-and-nightly-alerts.md) | A red master or nightly opens an issue and blocks merges and releases | Proposed | — |
-| [0122](0122-revision-aware-provider-polling.md) | Revision-aware provider polling | Accepted | — |
+| [0122](0122-revision-aware-provider-polling.md) | Revision-aware provider polling | Accepted | 0147 |
 | [0123](0123-library-folder-hierarchy.md) | Optional paged library folder hierarchy | Accepted | — |
 | [0124](0124-offline-folder-and-season-navigation.md) | Offline folder and season navigation | Proposed | — |
 | [0125](0125-library-descriptions.md) | Optional lazy library descriptions | Accepted | — |
@@ -161,4 +161,5 @@ The rules are defined by [ADR-0028](0028-documentation-governance.md). In short:
 | [0144](0144-live-interface-language-and-local-overlays.md) | Live interface language and local translation overlays | Accepted | — |
 | [0145](0145-scoped-website-and-visual-pr-checks.md) | Scoped website and visual-fixture pull request checks | Proposed | — |
 | [0146](0146-restore-music-connections-from-locked-credential-storage.md) | Restore music connections from locked credential storage | Proposed | — |
+| [0147](0147-one-state-synchronization-model-on-every-boundary.md) | One state synchronization model on every boundary | Accepted | — |
 <!-- register:end -->

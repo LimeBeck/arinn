@@ -115,12 +115,13 @@ A web UI (TypeScript in Tauri, Electron or CEF) was listed in the first draft
 and rejected by the owner on 2026-12-01; it is not evaluated. Compose
 Multiplatform was added by the owner on the same day. Uno Platform, Avalonia
 and Godot were added on 2026-12-02 after a wider search; see
-[additional candidates](#additional-candidates-2026-12-02).
+[additional candidates](#additional-candidates-2026-12-02). On the same day the
+owner added [Nucleus](#kn-compose-multiplatform-on-nucleus) as a variant of K.
 
-GTK4, iced, egui and Godot are not planned candidates: GTK4 targets desktop
-patterns that conflict with the custom TV design, iced and egui lack mature
-animation and text input, and Godot fits poorly with input methods and system
-integration.
+GTK4, iced and egui are not planned candidates: GTK4 targets desktop patterns
+that conflict with the custom TV design, and iced and egui lack mature
+animation and text input. Godot was first excluded for input methods and
+system integration and was reconsidered in the wider search.
 
 ## Vertical slice
 
@@ -248,13 +249,40 @@ KWin, not an alternative technology; iced and GPUI have no Android target;
 Makepad has a very small ecosystem; JavaFX and LVGL do not fit the Hearth light
 design at 4K.
 
+### KN: Compose Multiplatform on Nucleus
+
+[Nucleus](https://github.com/NucleusFramework/Nucleus) (MIT, Kotlin, release
+line 2.5) is not a separate UI technology: it runs the same Compose
+Multiplatform UI as K, but replaces the AWT window layer of Compose Desktop
+with a fork of the Rust `tao` crate (GTK 3 on Linux) and adds packaging,
+including a GraalVM native image. It was added by the owner on 2026-12-02 and
+checked from its repository on the same day. It targets the two main risks of
+K:
+
+| Obligation or factor | KN compared with K |
+| --- | --- |
+| KDE Plasma 6/Wayland | Native Wayland with EGL instead of XWayland. Presentation waits for the compositor's `wl_surface.frame` callback with a 200 ms timeout instead of `eglSwapInterval(1)` ([internals](https://github.com/NucleusFramework/Nucleus/blob/nucleus-3.0/docs/internals/tao-linux-frame-timing.md)) |
+| XFCE/X11 | Native through GTK 3 |
+| Window identity `org.arinn.Shell` | On Wayland the `xdg_toplevel` app id is the `.desktop` entry id on the JVM and the binary name in a native image ([source](https://github.com/NucleusFramework/Nucleus/blob/nucleus-3.0/window-runtime/src/main/kotlin/dev/nucleusframework/window/tao/TaoWaylandAppId.kt)); `WM_CLASS` on X11 to confirm |
+| D-Bus and `arinn-protocol` | As K |
+| D-pad directional focus | As K: Compose two-dimensional focus; arrow-key delivery through the Tao key map to confirm |
+| RSS ≤ 500 MB | Native image without AWT or the JetBrains Runtime; the project reports about 30 MB for a "Hello World" window on Windows 11; Linux and the slice to measure |
+| Android TV fit (weighted) | As K: Nucleus is desktop-only, and the Android side is plain Compose with Compose for TV |
+| Licences (owner decision) | Nucleus: MIT; `tao`: Apache-2.0 OR MIT; GTK 3: LGPL-2.1-or-later; GraalVM Community Edition: GPL-2.0 with Classpath Exception; plus the K licences without the JetBrains Runtime |
+| Main risk | Young project (repository created February 2026) with one copyright holder; fast-moving API (2.6 removes the AWT backends, the default branch is 3.0); pinned to one Compose version (1.12.0 for 2.5) |
+
+If K is selected for stage B, its slice should be built on Nucleus, with stock
+Compose Desktop on the JVM kept only as the comparison for memory and Wayland.
+
 **Main risks to test first in stage B:**
 
 - QR: none new; Qt's focus and offscreen-test issues remain by design.
 - F: frame pacing on Linux against the 16.7 ms p95 budget; measure the light
   field animation first.
 - K: XWayland on KDE Plasma 6 (scaling, activation and the GPU path through
-  AWT) and the 500 MB ceiling on the JVM; measure both first.
+  AWT) and the 500 MB ceiling on the JVM; measure both first. With Nucleus
+  (KN), measure native Wayland frame pacing and the native image's memory
+  instead, and check the project's API churn.
 - S: writing directional focus and the light field without custom shaders.
 
 ### Proposed decision rule
@@ -306,5 +334,6 @@ Recorded on 2026-12-01:
 
 ## Open decisions for the owner
 
-- Select at most two candidates for stage B from QR, F, K, S, U, A and G.
+- Select at most two candidates for stage B from QR, F, K (on Nucleus or on
+  stock Compose Desktop), S, U, A and G.
 - Accept or refuse the licences of the selected candidates.

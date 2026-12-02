@@ -1,0 +1,1 @@
+- Propose one state synchronization model for every process boundary ([ADR-0147](docs/adr/0147-one-state-synchronization-model-on-every-boundary.md)) and document the audit of providers, daemon, platform and shell with twelve confirmed defects and a staged migration plan ([state synchronization](docs/architecture/state-synchronization.md)); nothing is implemented yet.

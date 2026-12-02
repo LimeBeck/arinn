@@ -19,6 +19,10 @@
 | [Session lifecycle](architecture/session-lifecycle.md) | Lock, sleep and session shutdown |
 | [Plugin API](plugin-api/README.md) | Production XML, SDK semantics, [media and download extensions](plugin-api/mvp-extensions.md) |
 
+## Proposals
+
+[State synchronization](architecture/state-synchronization.md): audit of state synchronization across providers, daemon, platform and shell, and a migration plan to one model (proposed [ADR-0147](adr/0147-one-state-synchronization-model-on-every-boundary.md)).
+
 ## Phase 1 progress
 
 [Implementation record](architecture/phase-1-progress.md): completed foundations, verification and remaining runtime work.

@@ -1711,18 +1711,24 @@ fn cancel_error(error: zbus::Error) -> ErrorCode {
 }
 fn normalize_error(error: zbus::Error) -> ErrorCode {
     if let zbus::Error::MethodError(name, _, _) = error {
-        match name.as_str() {
-            "org.arinn.Error1.NotFound" => ErrorCode::NotFound,
-            "org.arinn.Error1.Unsupported" => ErrorCode::Unsupported,
-            "org.arinn.Error1.PermissionDenied" => ErrorCode::PermissionDenied,
-            "org.arinn.Error1.InvalidArgument" => ErrorCode::InvalidArgument,
-            "org.arinn.Error1.Conflict" => ErrorCode::Conflict,
-            "org.arinn.Error1.Timeout" => ErrorCode::Timeout,
-            "org.arinn.Error1.Cancelled" => ErrorCode::Cancelled,
-            _ => ErrorCode::Unavailable,
-        }
+        error_code(name.as_str())
     } else {
         ErrorCode::Unavailable
+    }
+}
+/// A provider's normalized error keeps its meaning; only names outside the
+/// `org.arinn.Error1` set become `Unavailable` (ADR-0147, SY-12).
+fn error_code(name: &str) -> ErrorCode {
+    match name {
+        "org.arinn.Error1.NotFound" => ErrorCode::NotFound,
+        "org.arinn.Error1.Unsupported" => ErrorCode::Unsupported,
+        "org.arinn.Error1.PermissionDenied" => ErrorCode::PermissionDenied,
+        "org.arinn.Error1.InvalidArgument" => ErrorCode::InvalidArgument,
+        "org.arinn.Error1.Conflict" => ErrorCode::Conflict,
+        "org.arinn.Error1.Timeout" => ErrorCode::Timeout,
+        "org.arinn.Error1.Cancelled" => ErrorCode::Cancelled,
+        "org.arinn.Error1.Internal" => ErrorCode::Internal,
+        _ => ErrorCode::Unavailable,
     }
 }
 /// Ignore redundant/stale signals; the fallback timer still refreshes backend metadata.

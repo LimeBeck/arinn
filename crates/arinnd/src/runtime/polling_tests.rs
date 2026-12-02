@@ -613,3 +613,28 @@ async fn library_backend_change_is_announced() {
     let fixture = SnapshotFixture::new();
     backend_change_is_announced("library", Library(fixture.clone()), fixture).await;
 }
+
+#[test]
+fn provider_errors_keep_their_normalized_meaning() {
+    for code in [
+        ErrorCode::NotFound,
+        ErrorCode::Unavailable,
+        ErrorCode::Unsupported,
+        ErrorCode::PermissionDenied,
+        ErrorCode::Timeout,
+        ErrorCode::InvalidArgument,
+        ErrorCode::Conflict,
+        ErrorCode::Internal,
+        ErrorCode::Cancelled,
+    ] {
+        assert_eq!(error_code(&format!("org.arinn.Error1.{code}")), code);
+    }
+    assert_eq!(
+        error_code("org.freedesktop.DBus.Error.NoReply"),
+        ErrorCode::Unavailable
+    );
+    assert_eq!(
+        error_code("org.arinn.Error1.Unknown"),
+        ErrorCode::Unavailable
+    );
+}

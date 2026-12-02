@@ -1,1 +1,0 @@
-- The Music room reads a newly chosen source at once even while a command for the previous source is still settling, and a session read asked while another is in flight now runs after it instead of waiting for the next timer tick (ADR-0147, SY-08, SY-09).

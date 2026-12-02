@@ -1,1 +1,0 @@
-- A provider's `org.arinn.Error1.Internal` error reaches clients as `Internal` instead of being reported as a retryable `Unavailable` (ADR-0147, SY-12).

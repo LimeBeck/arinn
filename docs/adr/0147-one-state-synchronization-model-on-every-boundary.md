@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-02 (proposed and accepted)
 - **Deciders:** project owner (accepted in the agent session on 2026-12-02); proposed by an agent at the owner's request after a state synchronization audit
-- **Amends / Supersedes:** amends [ADR-0020](0020-dbus-contract-baseline.md) (implementation baseline: snapshots, operations) and [ADR-0122](0122-revision-aware-provider-polling.md) (signals for backend-only changes)
+- **Amends / Supersedes:** amends [ADR-0020](0020-dbus-contract-baseline.md) (implementation baseline: snapshots, operations), [ADR-0122](0122-revision-aware-provider-polling.md) (signals for backend-only changes) and [ADR-0039](0039-platform-window-contract.md) (`Activate` success means observed activation)
 - **Amended by / Superseded by:** —
 - **Specification:** §9.3, §9.4, §9.5, §9.8, R-01–R-10
 

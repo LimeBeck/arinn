@@ -57,7 +57,7 @@ The rules are defined by [ADR-0028](0028-documentation-governance.md). In short:
 | [0036](0036-parallel-development.md) | Parallel development by several agents | Accepted | 0037 |
 | [0037](0037-agent-autonomy-and-owner-gated-decisions.md) | Agent autonomy and owner-gated decisions | Accepted | 0068, 0072 |
 | [0038](0038-browser-launch-ownership.md) | Browser launch ownership | Accepted | 0043 |
-| [0039](0039-platform-window-contract.md) | Platform window snapshot and control contract | Accepted | — |
+| [0039](0039-platform-window-contract.md) | Platform window snapshot and control contract | Accepted | 0147 |
 | [0040](0040-kwin-inventory-transport.md) | Trusted KWin inventory transport and SDK registration context | Accepted | 0078 |
 | [0041](0041-independent-session-lifecycle-guard.md) | Daemon-independent session lifecycle guard | Accepted | — |
 | [0042](0042-opt-in-session-autostart.md) | Opt-in session autostart through packaged systemd user units | Accepted | 0077, 0107 |

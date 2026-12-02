@@ -97,9 +97,9 @@ Each step is one or more ordinary tasks (one issue, one branch, one pull request
 | 3c | `MusicCatalog` and `MusicRoom` on `PublishedStateClient`; polling timers removed except recovery | No | 2, 3b | Not started |
 | 4a | Operation visibility: additive `Operation1` method and SDK command results with the published revision | Yes | 3a merged | Not started |
 | 4b | `CommandTracker` in the shell; remove timed post-command reads | No | 2, 4a | Not started |
-| 5a | Revisions for daemon-owned state without them (status, providers, browse recents, settings, system control where displayed), additive methods or signals | Yes | 4a merged | Not started |
-| 5b | Daemon published-state helper and migration of daemon-owned interfaces | No | 5a | Not started |
-| 6 | Event-driven inventory and confirmed activation in the KWin and X11 adapters | No (internal transport) | 0; operator tests need owner permission | Not started |
+| 5a | Epochs, revisions and signals for daemon-owned state that lacks them, as additive methods or signals: status, providers, browse recents, settings, system control where displayed, the `Operation1` lifecycle (revision in `Get` and `Changed`), `Favorites1` and `WebShortcuts1` (epoch), and `MusicPins1` (change signal) | Yes | 4a merged | Not started |
+| 5b | Daemon published-state helper and migration of daemon-owned interfaces and their shell consumers (favorites, web shortcuts, music pins, operations) | No | 5a | Not started |
+| 6 | Event-driven inventory and confirmed activation in the KWin and X11 adapters | Yes: `PlatformWindows1.Activate` success changes from dispatch to observed activation in `platform-windows.md` (amends ADR-0039); the adapter transport is internal | 0; operator tests need owner permission | Not started |
 | 7 | Shared fault-scenario suite for every published state on a private bus; architecture check that flags new hand-written D-Bus state readers in the shell | No | 2, 5b | Not started |
 
 ### Exit criteria

@@ -493,3 +493,28 @@ async fn library_resume_failure_requires_full_reconciliation(bad_revision: u64) 
     let _ = watcher.await;
     let _ = std::fs::remove_dir_all(directory);
 }
+
+#[test]
+fn provider_errors_keep_their_normalized_meaning() {
+    for code in [
+        ErrorCode::NotFound,
+        ErrorCode::Unavailable,
+        ErrorCode::Unsupported,
+        ErrorCode::PermissionDenied,
+        ErrorCode::Timeout,
+        ErrorCode::InvalidArgument,
+        ErrorCode::Conflict,
+        ErrorCode::Internal,
+        ErrorCode::Cancelled,
+    ] {
+        assert_eq!(error_code(&format!("org.arinn.Error1.{code}")), code);
+    }
+    assert_eq!(
+        error_code("org.freedesktop.DBus.Error.NoReply"),
+        ErrorCode::Unavailable
+    );
+    assert_eq!(
+        error_code("org.arinn.Error1.Unknown"),
+        ErrorCode::Unavailable
+    );
+}

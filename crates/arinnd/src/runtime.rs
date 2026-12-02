@@ -137,6 +137,9 @@ pub struct Core {
     progress: Arc<Mutex<progress::Progress>>,
     /// Serializes settings writes to config.toml (ADR-0065).
     settings_lock: Arc<Mutex<()>>,
+    /// Orders `Daemon1.Status` reads, so a later revision never carries an
+    /// earlier provider availability (ADR-0147, SY-05).
+    status_order: Arc<Mutex<()>>,
     texts: Arc<texts_routing::Router>,
     download_import_lock: Arc<Mutex<()>>,
     downloads: Arc<Mutex<BTreeMap<String, download_routing::DownloadState>>>,
@@ -182,6 +185,16 @@ fn observed(info: &ProviderInfo) -> (String, String, u64, String, u64) {
     )
 }
 impl Core {
+    /// Captures provider availability and assigns the status revision as one
+    /// step; `available` reads the registry.
+    async fn ordered_status(
+        &self,
+        available: impl std::future::Future<Output = bool>,
+    ) -> arinn_protocol::Status {
+        let _order = self.status_order.lock().await;
+        let available = available.await;
+        self.platform.status(&self.epoch, available).await
+    }
     pub fn new(connection: &Connection, paths: Paths, runtime_dir: PathBuf) -> Self {
         let epoch = Uuid::new_v4().to_string();
         let windows = crate::windows::Windows::new(&epoch);
@@ -204,6 +217,7 @@ impl Core {
             browser_launch: Arc::new(Mutex::new(())),
             progress: Arc::default(),
             settings_lock: Arc::default(),
+            status_order: Arc::default(),
             texts: Arc::default(),
             download_import_lock: Arc::default(),
             downloads: Arc::default(),
@@ -1883,15 +1897,16 @@ impl Daemon {
     }
 
     async fn status(&self) -> (arinn_protocol::Status,) {
-        let available = self
-            .core
-            .state
-            .lock()
-            .await
-            .providers
-            .values()
-            .any(|p| p.info.runtime_state == "ready");
-        (self.core.platform.status(&self.core.epoch, available).await,)
+        let core = &self.core;
+        let available = async {
+            core.state
+                .lock()
+                .await
+                .providers
+                .values()
+                .any(|p| p.info.runtime_state == "ready")
+        };
+        (core.ordered_status(available).await,)
     }
     /// Version and build id of this daemon (ADR-0097), fixed at build time.
     #[zbus(out_args("version", "build_id"))]

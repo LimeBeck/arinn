@@ -638,3 +638,45 @@ fn provider_errors_keep_their_normalized_meaning() {
         ErrorCode::Unavailable
     );
 }
+
+/// Codex review of #917: two overlapping status reads could publish an
+/// earlier provider availability under a later revision.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_later_status_revision_never_carries_an_earlier_availability() {
+    let bus = PrivateBus::new();
+    let client = bus.connect().await;
+    let directory = std::env::temp_dir().join(format!("arinn-status-order-{}", Uuid::new_v4()));
+    let core = Core::new(
+        &client,
+        Paths {
+            config: directory.join("config"),
+            state: directory.join("state"),
+            data: directory.join("data"),
+        },
+        directory.join("runtime"),
+    );
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let earlier = tokio::spawn({
+        let (core, gate) = (core.clone(), gate.clone());
+        async move {
+            // Availability captured before the provider became ready.
+            core.ordered_status(async move {
+                let captured = false;
+                gate.notified().await;
+                captured
+            })
+            .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let later = tokio::spawn({
+        let core = core.clone();
+        async move { core.ordered_status(async { true }).await }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    gate.notify_one();
+    let (earlier, later) = (earlier.await.unwrap(), later.await.unwrap());
+    assert!(later.revision > earlier.revision);
+    assert!(later.provider_available);
+    let _ = std::fs::remove_dir_all(directory);
+}

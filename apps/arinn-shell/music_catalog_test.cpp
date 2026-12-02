@@ -177,6 +177,34 @@ public:
     return false;
   }
 };
+// A call to a name owned by the same connection is answered in place, so a
+// delayed answer needs the daemon on a connection of its own for a while.
+class DaemonElsewhere {
+public:
+  explicit DaemonElsewhere(MusicDaemon &daemon)
+      : m_bus(QDBusConnection::connectToBus(QDBusConnection::SessionBus,
+                                            QStringLiteral("music-daemon-elsewhere"))) {
+    QDBusConnection::sessionBus().unregisterObject(QStringLiteral("/org/arinn"));
+    QDBusConnection::sessionBus().unregisterService(QStringLiteral("org.arinn.Daemon1"));
+    m_ok = m_bus.registerVirtualObject(QStringLiteral("/org/arinn"), &daemon,
+                                       QDBusConnection::SubPath) &&
+           m_bus.registerService(QStringLiteral("org.arinn.Daemon1"));
+    m_daemon = &daemon;
+  }
+  ~DaemonElsewhere() {
+    m_bus.unregisterService(QStringLiteral("org.arinn.Daemon1"));
+    m_bus.unregisterObject(QStringLiteral("/org/arinn"));
+    QDBusConnection::disconnectFromBus(QStringLiteral("music-daemon-elsewhere"));
+    auto bus = QDBusConnection::sessionBus();
+    bus.registerVirtualObject(QStringLiteral("/org/arinn"), m_daemon, QDBusConnection::SubPath);
+    bus.registerService(QStringLiteral("org.arinn.Daemon1"));
+  }
+  bool ok() const { return m_ok; }
+private:
+  QDBusConnection m_bus;
+  MusicDaemon *m_daemon = nullptr;
+  bool m_ok = false;
+};
 QJsonObject state(const QJsonArray &facets, const QString &account = QStringLiteral("local")) {
   return QJsonObject{{"revision", 1},     {"catalogue_revision", 1},
                      {"backend", "available"}, {"account", account},
@@ -890,6 +918,8 @@ private slots:
     first["actions"] = QJsonArray{"radio"};
     daemon.states.insert("first", first);
     daemon.states.insert("second", state({}, "second-account"));
+    DaemonElsewhere elsewhere(daemon);
+    QVERIFY(elsewhere.ok());
     MusicCatalog catalog;
     QTRY_COMPARE(catalog.state().value("account").toString(), QStringLiteral("first-account"));
     daemon.commandDelay = 4000;
@@ -909,6 +939,8 @@ private slots:
     auto initial = state({}, "connected");
     initial["actions"] = QJsonArray{"radio"};
     daemon.states.insert("local", initial);
+    DaemonElsewhere elsewhere(daemon);
+    QVERIFY(elsewhere.ok());
     MusicCatalog catalog;
     QTRY_COMPARE(catalog.state().value("account").toString(), QStringLiteral("connected"));
     QTest::qWait(1200);

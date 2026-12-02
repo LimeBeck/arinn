@@ -169,6 +169,18 @@ fn failed(info: &mut ProviderInfo, error: ErrorCode) {
     info.error_at = now();
     info.recovered_at = 0;
 }
+/// The provider fields a refresh can change. Any change is announced with
+/// `ProvidersChanged`, also at an unchanged catalogue revision (ADR-0147); a
+/// repeated identical failure only moves `error_at` and is not announced again.
+fn observed(info: &ProviderInfo) -> (String, String, u64, String, u64) {
+    (
+        info.runtime_state.clone(),
+        info.backend_state.clone(),
+        info.revision,
+        info.last_error.clone(),
+        info.recovered_at,
+    )
+}
 impl Core {
     pub fn new(connection: &Connection, paths: Paths, runtime_dir: PathBuf) -> Self {
         let epoch = Uuid::new_v4().to_string();
@@ -939,6 +951,7 @@ impl Core {
             if p.owner != owner || p.info.generation != generation {
                 return;
             }
+            let before = observed(&p.info);
             let mut signal = None;
             match result {
                 Ok((revision, data, backend)) => {
@@ -973,12 +986,15 @@ impl Core {
                 }
                 Err(error) => failed(&mut p.info, error),
             }
+            let announce = observed(&p.info) != before;
             drop(state);
             if let Some(revision) = signal {
                 if let Ok(emitter) = SignalEmitter::new(&self.connection, production::PATH) {
                     let _ = Daemon::state_changed(&emitter, &id, "browser", &generation, revision)
                         .await;
                 }
+            }
+            if announce {
                 self.changed().await;
             }
         }
@@ -1031,6 +1047,7 @@ impl Core {
             if p.owner != owner || p.info.generation != generation {
                 return;
             }
+            let before = observed(&p.info);
             let mut signal = None;
             match result {
                 Ok((revision, data, backend)) => {
@@ -1065,6 +1082,7 @@ impl Core {
                 }
                 Err(error) => failed(&mut p.info, error),
             }
+            let announce = observed(&p.info) != before;
             drop(state);
             if let Some(revision) = signal {
                 if let Ok(emitter) = SignalEmitter::new(&self.connection, production::PATH) {
@@ -1072,6 +1090,8 @@ impl Core {
                         Daemon::state_changed(&emitter, &id, "application", &generation, revision)
                             .await;
                 }
+            }
+            if announce {
                 self.changed().await;
             }
         }

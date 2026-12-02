@@ -1,0 +1,1 @@
+- The daemon announces a provider's backend state, read errors and recovery with `ProvidersChanged` even when its catalogue revision is unchanged, so clients no longer show a degraded or failing application, browser, media, library or music provider as healthy ([ADR-0147](docs/adr/0147-one-state-synchronization-model-on-every-boundary.md), SY-04).

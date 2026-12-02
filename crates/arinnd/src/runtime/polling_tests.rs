@@ -493,3 +493,123 @@ async fn library_resume_failure_requires_full_reconciliation(bad_revision: u64) 
     let _ = watcher.await;
     let _ = std::fs::remove_dir_all(directory);
 }
+
+async fn providers_changed(connection: &Connection) -> zbus::MessageStream {
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface("org.arinn.Daemon1")
+        .unwrap()
+        .member("ProvidersChanged")
+        .unwrap()
+        .build();
+    zbus::MessageStream::for_match_rule(rule, connection, None)
+        .bounded()
+        .await
+        .unwrap()
+}
+
+/// A backend change at an unchanged catalogue revision must reach clients
+/// through `ProvidersChanged` (ADR-0147, SY-04). Before the fix only a new
+/// revision was announced, so the daemon stored `degraded` silently.
+async fn backend_change_is_announced<I: zbus::object_server::Interface>(
+    capability: &str,
+    interface: I,
+    fixture: SnapshotFixture,
+) {
+    let bus = PrivateBus::new();
+    let client = bus.connect().await;
+    let server = bus.connect().await;
+    let observer = bus.connect().await;
+    server
+        .object_server()
+        .at(production::PROVIDER_PATH, interface)
+        .await
+        .unwrap();
+    served(&client, &server).await;
+    let mut announcements = providers_changed(&observer).await;
+    let directory = std::env::temp_dir().join(format!("arinn-poll-announce-{}", Uuid::new_v4()));
+    let core = Core::new(
+        &client,
+        Paths {
+            config: directory.join("config"),
+            state: directory.join("state"),
+            data: directory.join("data"),
+        },
+        directory.join("runtime"),
+    );
+    let owner = server.unique_name().unwrap().to_string();
+    let mut provider = test_provider(&owner, &fixture.generation);
+    provider.info.capabilities = vec![capability.into()];
+    core.state
+        .lock()
+        .await
+        .providers
+        .insert("fixture".into(), provider);
+    let watcher = {
+        let core = core.clone();
+        let generation = fixture.generation.clone();
+        tokio::spawn(async move {
+            core.watch_provider("fixture".into(), owner, generation)
+                .await
+        })
+    };
+    async {
+        while core.state.lock().await.providers["fixture"]
+            .info
+            .runtime_state
+            != "ready"
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    .bounded()
+    .await;
+    // Drop the announcement of the first import before changing the backend.
+    while let Ok(Some(_)) =
+        tokio::time::timeout(Duration::from_millis(300), announcements.next()).await
+    {}
+    *fixture.backend.lock().unwrap() = "degraded".into();
+    async {
+        while core.state.lock().await.providers["fixture"]
+            .info
+            .backend_state
+            != "degraded"
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    .bounded()
+    .await;
+    announcements.next().bounded().await.unwrap().unwrap();
+    assert_eq!(
+        core.state.lock().await.providers["fixture"].info.revision,
+        1
+    );
+    watcher.abort();
+    let _ = watcher.await;
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[tokio::test]
+async fn application_backend_change_is_announced() {
+    let fixture = SnapshotFixture::new();
+    backend_change_is_announced("application", Applications(fixture.clone()), fixture).await;
+}
+
+#[tokio::test]
+async fn browser_backend_change_is_announced() {
+    let fixture = SnapshotFixture::new();
+    backend_change_is_announced("browser", Browser(fixture.clone()), fixture).await;
+}
+
+#[tokio::test]
+async fn media_backend_change_is_announced() {
+    let fixture = SnapshotFixture::new();
+    backend_change_is_announced("media", Media(fixture.clone()), fixture).await;
+}
+
+#[tokio::test]
+async fn library_backend_change_is_announced() {
+    let fixture = SnapshotFixture::new();
+    backend_change_is_announced("library", Library(fixture.clone()), fixture).await;
+}

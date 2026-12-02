@@ -1023,6 +1023,28 @@ private slots:
   }
   // ADR-0147, SY-07: a refresh that fails after a complete catalogue was
   // shown keeps that catalogue instead of replacing the grid with an error.
+  // Codex review of #921: a provider generation is an identity boundary, so
+  // rows of a restarted provider are not kept through a failed first read.
+  void aFailedReadAfterAProviderRestartDropsItsRows() {
+    LibraryDaemon daemon;
+    daemon.collections = {{QStringLiteral("films"), QStringLiteral("Films"),
+                           QStringLiteral("film")}};
+    daemon.page1 = {film(QStringLiteral("one"), QStringLiteral("One"))};
+    daemon.page2 = {film(QStringLiteral("two"), QStringLiteral("Two"))};
+    daemon.features.clear();
+    QVERIFY(registerBus(daemon));
+    LibraryCatalog catalog;
+    QTRY_COMPARE(catalog.libraryState(), QStringLiteral("ready"));
+    QCOMPARE(catalog.entries().size(), 2);
+    daemon.providers[0].generation = QStringLiteral("g-library-restarted");
+    daemon.rejectLibrary = true;
+    const auto reads = daemon.libraryReads;
+    catalog.refresh();
+    QTRY_VERIFY(daemon.libraryReads > reads);
+    QTest::qWait(100);
+    QVERIFY(catalog.entries().isEmpty());
+    QCOMPARE(catalog.libraryState(), QStringLiteral("error"));
+  }
   void failedRefreshKeepsTheShownCatalogue() {
     LibraryDaemon daemon;
     daemon.collections = {{QStringLiteral("films"), QStringLiteral("Films"),

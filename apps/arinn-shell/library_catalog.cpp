@@ -93,6 +93,8 @@ struct LibraryCatalog::Catalog {
   quint64 epoch = 0;
   QString snapshot;
   bool sawLibrary = false;
+  // The provider list was read to its end.
+  bool providersComplete = false;
   QVariantList providers;
   QList<CollectionRow> collections;
   QList<ItemRow> items;
@@ -586,6 +588,7 @@ void LibraryCatalog::readProviders(const std::shared_ptr<Catalog> &catalog,
         else if (catalog->providers.isEmpty())
           finishCatalog(catalog, true);
         else {
+          catalog->providersComplete = true;
           catalog->tokens.clear();
           readLibrary(catalog, 0);
         }
@@ -1089,6 +1092,38 @@ void LibraryCatalog::readResumes(const std::shared_ptr<Catalog> &catalog,
         }
       });
 }
+// Rows of a provider that left or restarted with a new generation no longer
+// identify its content, so a kept catalogue drops them (ADR-0147).
+bool LibraryCatalog::dropReplacedProviders(const QVariantList &providers) {
+  QHash<QString, QString> current;
+  for (const auto &value : providers) {
+    const auto provider = value.toMap();
+    current.insert(provider.value(QStringLiteral("id")).toString(),
+                   provider.value(QStringLiteral("generation")).toString());
+  }
+  QSet<QString> replaced;
+  for (const auto &row : std::as_const(m_items))
+    if (current.value(row.providerId) != row.generation)
+      replaced.insert(row.providerId);
+  for (const auto &row : std::as_const(m_collections))
+    if (!current.contains(row.providerId))
+      replaced.insert(row.providerId);
+  for (const auto &value : std::as_const(m_hierarchies)) {
+    const auto id = value.toMap().value(QStringLiteral("providerId")).toString();
+    if (!current.contains(id))
+      replaced.insert(id);
+  }
+  m_items.removeIf(
+      [&](const ItemRow &row) { return replaced.contains(row.providerId); });
+  m_collections.removeIf([&](const CollectionRow &row) {
+    return replaced.contains(row.providerId);
+  });
+  m_hierarchies.removeIf([&](const QVariant &value) {
+    return replaced.contains(
+        value.toMap().value(QStringLiteral("providerId")).toString());
+  });
+  return !replaced.isEmpty();
+}
 void LibraryCatalog::finishCatalog(const std::shared_ptr<Catalog> &catalog,
                                    bool success) {
   m_refreshing = false;
@@ -1105,7 +1140,10 @@ void LibraryCatalog::finishCatalog(const std::shared_ptr<Catalog> &catalog,
       !catalog->providers.isEmpty() &&
       catalog->failed >= catalog->providers.size();
   if (!success || everyProviderFailed) {
-    if (!shown) {
+    const auto dropped =
+        shown && catalog->providersComplete &&
+        dropReplacedProviders(catalog->providers);
+    if (!shown || (dropped && m_items.isEmpty() && m_collections.isEmpty())) {
       m_error = true;
       m_unreachable = false;
       m_items.clear();

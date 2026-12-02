@@ -260,6 +260,8 @@ public:
   qulonglong page2Revision = 1;
   bool loopSecond = false;
   bool rejectLibrary = false;
+  bool rejectStatus = false;
+  int statusReads = 0;
   QStringList features{QStringLiteral("LibraryResume1")};
   QList<ResumeWire> resumes;
   bool rejectResume = false;
@@ -282,6 +284,12 @@ public:
     const auto libraryPath =
         QStringLiteral("/org/arinn/Daemon1/providers/p_library");
     if (message.member() == QLatin1String("Status")) {
+      ++statusReads;
+      if (rejectStatus) {
+        bus.send(message.createErrorReply(QStringLiteral("org.arinn.Error1.Unavailable"),
+                                          QStringLiteral("fixture")));
+        return true;
+      }
       body.beginStructure();
       body << QStringLiteral("epoch") << true << QStringLiteral("generation")
            << qulonglong(1) << true << QString() << QString() << QString()
@@ -1040,8 +1048,18 @@ private slots:
     QTest::qWait(100);
     QCOMPARE(catalog.libraryState(), QStringLiteral("ready"));
     QCOMPARE(catalog.entries().size(), 2);
-    // The next successful read replaces it.
+    // So is a refused status read at the start of a refresh, while the daemon
+    // keeps its bus name (Codex review of #919).
     daemon.page2Revision = 1;
+    daemon.rejectStatus = true;
+    const auto statuses = daemon.statusReads;
+    catalog.refresh();
+    QTRY_VERIFY(daemon.statusReads > statuses);
+    QTest::qWait(100);
+    QCOMPARE(catalog.libraryState(), QStringLiteral("ready"));
+    QCOMPARE(catalog.entries().size(), 2);
+    daemon.rejectStatus = false;
+    // The next successful read replaces it.
     daemon.page2.clear();
     catalog.refresh();
     QTRY_COMPARE(catalog.entries().size(), 1);

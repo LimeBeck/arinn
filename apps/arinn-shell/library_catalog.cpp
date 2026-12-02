@@ -498,6 +498,13 @@ void LibraryCatalog::refresh() {
                 reply.arguments().isEmpty() ||
                 reply.signature() != "(sbstbsssbbss)") {
               m_refreshing = false;
+              // A shown catalogue survives a failed status read; losing the
+              // daemon itself is the owner watcher's to report (ADR-0147).
+              if (m_loaded && m_connected && !m_error && !m_unreachable) {
+                if (m_dirty)
+                  refresh();
+                return;
+              }
               m_connected = false;
               m_loaded = true;
               m_error = false;

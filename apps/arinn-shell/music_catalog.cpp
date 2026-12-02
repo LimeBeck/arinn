@@ -5,6 +5,7 @@
 #include "provider_text_client.h"
 #include <QJsonArray>
 #include <algorithm>
+#include <utility>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QQmlEngine>
@@ -111,7 +112,7 @@ MusicCatalog::MusicCatalog(QObject *parent) : QObject(parent) {
     ++m_stateTicket;
     ++m_registryTicket;
     m_registryBusy = m_pageBusy = m_stateBusy = m_commandBusy = m_activeBusy =
-        m_commandWaitingRefresh = false;
+        m_commandWaitingRefresh = m_activeAgain = false;
     m_uncertainStart = false;
     // A new daemon: its session is not known until it answers (#842).
     if (m_activeKnown) {
@@ -410,7 +411,7 @@ void MusicCatalog::choose(const QString &id) {
   ++m_epoch;
   ++m_pageTicket;
   ++m_stateTicket;
-  m_pageBusy = m_stateBusy = m_activeBusy = false;
+  m_pageBusy = m_stateBusy = m_activeBusy = m_activeAgain = false;
   m_sourceId = id;
   m_path = path;
   m_generation = generation;
@@ -430,8 +431,11 @@ void MusicCatalog::choose(const QString &id) {
   readState();
 }
 void MusicCatalog::readState() {
+  // Only a command to the shown source holds its state read back; one still
+  // settling for a source chosen before does not (ADR-0147, SY-08).
   if (m_path.isEmpty() || m_generation.isEmpty() || m_stateBusy ||
-      (m_commandBusy && !m_commandWaitingRefresh))
+      (m_commandBusy && !m_commandWaitingRefresh &&
+       m_commandEpoch == m_epoch))
     return;
   m_stateBusy = true;
   const auto epoch = m_epoch, ticket = ++m_stateTicket;
@@ -594,8 +598,12 @@ QString MusicCatalog::activeSourceName() const {
   return {};
 }
 void MusicCatalog::readActive() {
-  if (m_activeBusy)
+  // A read asked while another is in flight runs after it, so a read asked
+  // after a command is never lost (ADR-0147, SY-09).
+  if (m_activeBusy) {
+    m_activeAgain = true;
     return;
+  }
   m_activeBusy = true;
   const auto epoch = m_epoch;
   // A read asked after a command ended describes the session after it.
@@ -615,6 +623,8 @@ void MusicCatalog::readActive() {
         if (epoch != m_epoch)
           return;
         m_activeBusy = false;
+        if (std::exchange(m_activeAgain, false))
+          QTimer::singleShot(0, this, &MusicCatalog::readActive);
         if (reply.type() == QDBusMessage::ErrorMessage ||
             reply.signature() != QStringLiteral("s")) {
           if (m_commandWaitingRefresh) {
@@ -739,6 +749,7 @@ void MusicCatalog::send(const QString &action, const QString &entity,
   m_stateBusy = false;
   emit statusChanged();
   const auto epoch = m_epoch, commandTicket = ++m_commandTicket;
+  m_commandEpoch = epoch;
   const bool unlock = action == QLatin1String("unlock");
   const QJsonObject payload{
       {"request_id", QUuid::createUuid().toString(QUuid::WithoutBraces)},
@@ -769,6 +780,7 @@ void MusicCatalog::send(const QString &action, const QString &entity,
               m_commandBusy = false;
               ++m_commandsDone;
               emit statusChanged();
+              readState();
               readActive();
               return;
             }

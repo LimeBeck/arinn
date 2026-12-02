@@ -1,6 +1,6 @@
 # State synchronization
 
-Status: proposed in [ADR-0147](../adr/0147-one-state-synchronization-model-on-every-boundary.md). The audit below describes `master` at `80ff0ec` on 2026-12-02. Nothing in the migration plan is implemented yet.
+Status: the rules are accepted in [ADR-0147](../adr/0147-one-state-synchronization-model-on-every-boundary.md) (2026-12-02). The audit below describes `master` at `80ff0ec` on 2026-12-02. Progress on the migration plan is recorded in the *Status* column of its table.
 
 The rules this document builds on are in the [implementation baseline](implementation-baseline.md#snapshots-and-reconnect), [ADR-0006](../adr/0006-snapshots-subscriptions.md), [ADR-0020](../adr/0020-dbus-contract-baseline.md) and [ADR-0122](../adr/0122-revision-aware-provider-polling.md).
 
@@ -82,25 +82,25 @@ The KWin adapter publishes inventory on window events, coalesced, and keeps the 
 
 Each step is one or more ordinary tasks (one issue, one branch, one pull request). Steps 1 and 2 need no contract change and can start as soon as the ADR is accepted. Contract steps run one at a time.
 
-| Step | Scope | Contract change | Depends on |
-| --- | --- | --- | --- |
-| 0 | Accept ADR-0147; update specification §9.3–§9.5 and the implementation baseline; add *Amended by* links to ADR-0020 and ADR-0122 | No | Owner |
-| 1a | SY-07: `LibraryCatalog` keeps the last complete snapshot on failure | No | 0 |
-| 1b | SY-08, SY-09: `MusicCatalog` resets command state on source change and coalesces active reads | No | 0 |
-| 1c | SY-04: daemon signals provider info changes at an unchanged revision | No | 0 |
-| 1d | SY-05: a real, monotonic status revision in `Platform::status` | No | 0 |
-| 1e | SY-10: desktop provider keeps the last good catalogue on discovery failure | No | 0 |
-| 1f | SY-12: map provider `Internal` to `Internal` | No | 1c (same file) |
-| 2 | `PublishedStateClient` and its tests; migrate `DownloadCatalog`, then one catalogue per pull request (media, library, browser, settings, browse, return association, system status, backend status) | No | 0 |
-| 3a | Music state signals in the SDK and the music protocol document; position as anchor | Yes (SDK, pre-stable music protocol) | 0; sequenced with [#707](https://github.com/LimeBeck/arinn/issues/707) |
-| 3b | Daemon music watcher on the shared pattern with `Daemon1.StateChanged` for `music` | No | 3a |
-| 3c | `MusicCatalog` and `MusicRoom` on `PublishedStateClient`; polling timers removed except recovery | No | 2, 3b |
-| 4a | Operation visibility: additive `Operation1` method and SDK command results with the published revision | Yes | 3a merged |
-| 4b | `CommandTracker` in the shell; remove timed post-command reads | No | 2, 4a |
-| 5a | Revisions for daemon-owned state without them (status, providers, browse recents, settings, system control where displayed), additive methods or signals | Yes | 4a merged |
-| 5b | Daemon published-state helper and migration of daemon-owned interfaces | No | 5a |
-| 6 | Event-driven inventory and confirmed activation in the KWin and X11 adapters | No (internal transport) | 0; operator tests need owner permission |
-| 7 | Shared fault-scenario suite for every published state on a private bus; architecture check that flags new hand-written D-Bus state readers in the shell | No | 2, 5b |
+| Step | Scope | Contract change | Depends on | Status |
+| --- | --- | --- | --- | --- |
+| 0 | Accept ADR-0147; update specification §9.3–§9.5 and the implementation baseline; add *Amended by* links to ADR-0020 and ADR-0122 | No | Owner | Done in [#914](https://github.com/LimeBeck/arinn/pull/914) |
+| 1a | SY-07: `LibraryCatalog` keeps the last complete snapshot on failure | No | 0 | Not started |
+| 1b | SY-08, SY-09: `MusicCatalog` resets command state on source change and coalesces active reads | No | 0 | Not started |
+| 1c | SY-04: daemon signals provider info changes at an unchanged revision | No | 0 | Not started |
+| 1d | SY-05: a real, monotonic status revision in `Platform::status` | No | 0 | Not started |
+| 1e | SY-10: desktop provider keeps the last good catalogue on discovery failure | No | 0 | Not started |
+| 1f | SY-12: map provider `Internal` to `Internal` | No | 1c (same file) | Not started |
+| 2 | `PublishedStateClient` and its tests; migrate `DownloadCatalog`, then one catalogue per pull request (media, library, browser, settings, browse, return association, system status, backend status) | No | 0 | Not started |
+| 3a | Music state signals in the SDK and the music protocol document; position as anchor | Yes (SDK, pre-stable music protocol) | 0; sequenced with [#707](https://github.com/LimeBeck/arinn/issues/707) | Not started |
+| 3b | Daemon music watcher on the shared pattern with `Daemon1.StateChanged` for `music` | No | 3a | Not started |
+| 3c | `MusicCatalog` and `MusicRoom` on `PublishedStateClient`; polling timers removed except recovery | No | 2, 3b | Not started |
+| 4a | Operation visibility: additive `Operation1` method and SDK command results with the published revision | Yes | 3a merged | Not started |
+| 4b | `CommandTracker` in the shell; remove timed post-command reads | No | 2, 4a | Not started |
+| 5a | Revisions for daemon-owned state without them (status, providers, browse recents, settings, system control where displayed), additive methods or signals | Yes | 4a merged | Not started |
+| 5b | Daemon published-state helper and migration of daemon-owned interfaces | No | 5a | Not started |
+| 6 | Event-driven inventory and confirmed activation in the KWin and X11 adapters | No (internal transport) | 0; operator tests need owner permission | Not started |
+| 7 | Shared fault-scenario suite for every published state on a private bus; architecture check that flags new hand-written D-Bus state readers in the shell | No | 2, 5b | Not started |
 
 ### Exit criteria
 
@@ -123,7 +123,8 @@ Measured on the development machine before step 1 and after steps 3 and 6, recor
 
 ## Owner decisions needed
 
-1. Accept, change or reject ADR-0147.
-2. Priority relative to post-MVP music features. Recommendation: no new music features until step 3c lands, because music changes are frequent and its path has the most gaps (SY-01 to SY-03, SY-08, SY-09).
-3. How step 3a relates to #707: inside it, or right after it.
-4. Permission for operator tests when step 6 is ready.
+The owner accepted ADR-0147 on 2026-12-02. Still open:
+
+1. Priority relative to post-MVP music features. Recommendation: no new music features until step 3c lands, because music changes are frequent and its path has the most gaps (SY-01 to SY-03, SY-08, SY-09).
+2. How step 3a relates to #707: inside it, or right after it.
+3. Permission for operator tests when step 6 is ready.

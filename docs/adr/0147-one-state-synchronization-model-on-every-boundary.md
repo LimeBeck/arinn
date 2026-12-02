@@ -1,11 +1,11 @@
 # ADR-0147: One state synchronization model on every boundary
 
-- **Status:** Proposed
-- **Date:** 2026-12-02
-- **Deciders:** proposed by an agent at the owner's request after a state synchronization audit; awaiting the owner
-- **Amends / Supersedes:** would amend [ADR-0020](0020-dbus-contract-baseline.md) (implementation baseline: snapshots, operations) and [ADR-0122](0122-revision-aware-provider-polling.md) (signals for backend-only changes)
+- **Status:** Accepted
+- **Date:** 2026-12-02 (proposed and accepted)
+- **Deciders:** project owner (accepted in the agent session on 2026-12-02); proposed by an agent at the owner's request after a state synchronization audit
+- **Amends / Supersedes:** amends [ADR-0020](0020-dbus-contract-baseline.md) (implementation baseline: snapshots, operations) and [ADR-0122](0122-revision-aware-provider-polling.md) (signals for backend-only changes)
 - **Amended by / Superseded by:** —
-- **Specification:** §9.3, §9.4, §9.5, §9.8, §11, R-01–R-10
+- **Specification:** §9.3, §9.4, §9.5, §9.8, R-01–R-10
 
 ## Context
 
@@ -41,7 +41,7 @@ Arinn uses one state synchronization model on every process boundary: provider �
 - The daemon emits more signals (backend state, errors and recovery), so consumers must coalesce. Paging-lease budgets from [ADR-0122](0122-revision-aware-provider-polling.md) still apply.
 - Several contract tasks are needed (music signals, operation visibility, revisions for daemon-owned interfaces). They run one at a time and must be sequenced with other contract work, including the open music task [#707](https://github.com/LimeBeck/arinn/issues/707).
 - Activation confirmation and event-driven inventory change platform behaviour and need operator tests on a real desktop, which require owner permission.
-- On acceptance, the specification §9.3–§9.5 and the implementation baseline are updated in the same pull request, and ADR-0020 and ADR-0122 receive *Amended by* links.
+- The specification §9.3–§9.5 and the [implementation baseline](../architecture/implementation-baseline.md) state these rules; existing code reaches them through the migration plan in [State synchronization](../architecture/state-synchronization.md).
 
 ## Alternatives considered
 

@@ -85,12 +85,12 @@ Each step is one or more ordinary tasks (one issue, one branch, one pull request
 | Step | Scope | Contract change | Depends on | Status |
 | --- | --- | --- | --- | --- |
 | 0 | Accept ADR-0147; update specification §9.3–§9.5 and the implementation baseline; add *Amended by* links to ADR-0020 and ADR-0122 | No | Owner | Done in [#914](https://github.com/LimeBeck/arinn/pull/914) |
-| 1a | SY-07: `LibraryCatalog` keeps the last complete snapshot on failure | No | 0 | In review: [#919](https://github.com/LimeBeck/arinn/pull/919) |
-| 1b | SY-08, SY-09: only a command for the shown source holds `MusicCatalog`'s state read back, and session reads are coalesced. Transport stays busy while an earlier command is in flight, because the daemon settles one transport at a time | No | 0 | In review: [#920](https://github.com/LimeBeck/arinn/pull/920) |
-| 1c | SY-04: daemon signals provider info changes at an unchanged revision | No | 0 | In review: [#915](https://github.com/LimeBeck/arinn/pull/915) |
-| 1d | SY-05: a real, monotonic status revision in `Platform::status`; signalling status changes stays in step 5a | No | 0 | In review: [#917](https://github.com/LimeBeck/arinn/pull/917) |
-| 1e | SY-10: desktop provider keeps the last good catalogue on discovery failure; reporting a degraded backend needs an SDK change and is not included | No | 0 | In review: [#918](https://github.com/LimeBeck/arinn/pull/918) |
-| 1f | SY-12: map provider `Internal` to `Internal` | No | 0; a trivial test-file merge with 1c | In review: [#916](https://github.com/LimeBeck/arinn/pull/916) |
+| 1a | SY-07: `LibraryCatalog` keeps the last complete snapshot on failure | No | 0 | In review: [#921](https://github.com/LimeBeck/arinn/pull/921) |
+| 1b | SY-08, SY-09: only a command for the shown source holds `MusicCatalog`'s state read back, and session reads are coalesced. Transport stays busy while an earlier command is in flight, because the daemon settles one transport at a time | No | 0 | In review: [#921](https://github.com/LimeBeck/arinn/pull/921) |
+| 1c | SY-04: daemon signals provider info changes at an unchanged revision | No | 0 | In review: [#921](https://github.com/LimeBeck/arinn/pull/921) |
+| 1d | SY-05: a real, monotonic status revision in `Platform::status`; signalling status changes stays in step 5a | No | 0 | In review: [#921](https://github.com/LimeBeck/arinn/pull/921) |
+| 1e | SY-10: desktop provider keeps the last good catalogue on discovery failure; reporting a degraded backend needs an SDK change and is not included | No | 0 | In review: [#921](https://github.com/LimeBeck/arinn/pull/921) |
+| 1f | SY-12: map provider `Internal` to `Internal` | No | 0; a trivial test-file merge with 1c | In review: [#921](https://github.com/LimeBeck/arinn/pull/921) |
 | 2 | `PublishedStateClient` and its tests; migrate `DownloadCatalog`, then one catalogue per pull request (media, library, browser, settings, browse, return association, system status, backend status) | No | 0 | Not started |
 | 3a | Music state signals in the SDK and the music protocol document; position as anchor | Yes (SDK, pre-stable music protocol) | 0; sequenced with [#707](https://github.com/LimeBeck/arinn/issues/707) | Not started |
 | 3b | Daemon music watcher on the shared pattern with `Daemon1.StateChanged` for `music` | No | 3a | Not started |

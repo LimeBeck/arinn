@@ -1,0 +1,1 @@
+- The Library keeps the catalogue it already shows when a later refresh fails, instead of replacing the whole grid with an error until the next successful read (ADR-0147, SY-07).

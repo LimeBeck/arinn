@@ -1013,6 +1013,40 @@ private slots:
              0);
     QVERIFY(resumes.resumeReads >= 1);
   }
+  // ADR-0147, SY-07: a refresh that fails after a complete catalogue was
+  // shown keeps that catalogue instead of replacing the grid with an error.
+  void failedRefreshKeepsTheShownCatalogue() {
+    LibraryDaemon daemon;
+    daemon.collections = {{QStringLiteral("films"), QStringLiteral("Films"),
+                           QStringLiteral("film")}};
+    daemon.page1 = {film(QStringLiteral("one"), QStringLiteral("One"))};
+    daemon.page2 = {film(QStringLiteral("two"), QStringLiteral("Two"))};
+    daemon.features.clear();
+    QVERIFY(registerBus(daemon));
+    LibraryCatalog catalog;
+    QTRY_COMPARE(catalog.libraryState(), QStringLiteral("ready"));
+    QCOMPARE(catalog.entries().size(), 2);
+    daemon.rejectLibrary = true;
+    const auto reads = daemon.libraryReads;
+    catalog.refresh();
+    QTRY_VERIFY(daemon.libraryReads > reads);
+    QTest::qWait(100);
+    QCOMPARE(catalog.libraryState(), QStringLiteral("ready"));
+    QCOMPARE(catalog.entries().size(), 2);
+    // A torn read is a failure too.
+    daemon.rejectLibrary = false;
+    daemon.page2Revision = 2;
+    catalog.refresh();
+    QTest::qWait(100);
+    QCOMPARE(catalog.libraryState(), QStringLiteral("ready"));
+    QCOMPARE(catalog.entries().size(), 2);
+    // The next successful read replaces it.
+    daemon.page2Revision = 1;
+    daemon.page2.clear();
+    catalog.refresh();
+    QTRY_COMPARE(catalog.entries().size(), 1);
+    QCOMPARE(catalog.libraryState(), QStringLiteral("ready"));
+  }
   void emptyUnavailableAndUnready() {
     {
       LibraryDaemon daemon;

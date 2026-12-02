@@ -1,0 +1,1 @@
+- The desktop provider keeps its last application list when a rescan fails, instead of publishing an empty list that hid every application until the next successful scan ([ADR-0147](docs/adr/0147-one-state-synchronization-model-on-every-boundary.md), SY-10).

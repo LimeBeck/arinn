@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use arinn_plugin_desktop::{
-    discovery::{Entry, Settings},
+    discovery::{Entry, Settings, after_discovery},
     instances::Instances,
     launcher,
     launches::{self, Baseline, Launches},
@@ -246,7 +246,8 @@ async fn synchronize(
         loop {
             let update = async {
                 if tokio::time::Instant::now() >= scan_at {
-                    entries = discover(settings.clone()).await.unwrap_or_default();
+                    let found = discover(settings.clone()).await;
+                    entries = after_discovery(std::mem::take(&mut entries), found);
                     scan_at = tokio::time::Instant::now() + Duration::from_secs(2);
                 }
                 let snapshot = client.snapshot().await;

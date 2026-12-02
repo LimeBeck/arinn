@@ -1,0 +1,1 @@
+- Update `url` to 2.5.9, which no longer overflows the stack when it takes the origin of a deeply nested `blob:` address (RUSTSEC-2026-0592). This also turns the nightly CI dependency check green again ([#911](https://github.com/LimeBeck/arinn/issues/911)).

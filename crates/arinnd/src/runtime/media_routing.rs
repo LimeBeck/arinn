@@ -287,11 +287,10 @@ impl Core {
                 .then(|| p.sessions.clone());
             let announce = (observed(&p.info), p.features.clone()) != before;
             drop(state);
-            if let Some(revision) = signal {
-                if let Ok(emitter) = SignalEmitter::new(&self.connection, production::PATH) {
-                    let _ =
-                        Daemon::state_changed(&emitter, &id, "media", &generation, revision).await;
-                }
+            if let Some(revision) = signal
+                && let Ok(emitter) = SignalEmitter::new(&self.connection, production::PATH)
+            {
+                let _ = Daemon::state_changed(&emitter, &id, "media", &generation, revision).await;
             }
             if announce {
                 self.changed().await;

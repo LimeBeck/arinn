@@ -113,7 +113,9 @@ Stage A checks feasibility on paper; stage B demonstrates the starred ones.
 
 A web UI (TypeScript in Tauri, Electron or CEF) was listed in the first draft
 and rejected by the owner on 2026-12-01; it is not evaluated. Compose
-Multiplatform was added by the owner on the same day.
+Multiplatform was added by the owner on the same day. Uno Platform, Avalonia
+and Godot were added on 2026-12-02 after a wider search; see
+[additional candidates](#additional-candidates-2026-12-02).
 
 GTK4, iced, egui and Godot are not planned candidates: GTK4 targets desktop
 patterns that conflict with the custom TV design, iced and egui lack mature
@@ -220,6 +222,32 @@ must demonstrate before relying on it.
 
 **Blockers found:** none rules a candidate out on paper.
 
+### Additional candidates (2026-12-02)
+
+At the owner's request, more options were searched on 2026-12-02 with the same
+rules: no web UI, native on KDE Plasma 6/Wayland and XFCE/X11, a path to
+Android TV, and D-pad navigation.
+
+| Obligation or factor | U: Uno Platform (C#, WinUI XAML) | A: Avalonia (C#, XAML) | G: Godot 4 (GDScript or Rust through gdext) |
+| --- | --- | --- | --- |
+| KDE Plasma 6/Wayland | A native Wayland host (`UseWayland()`, EGL, `text-input-v3`) is documented only on the staging docs of [uno#25503](https://unodocsprstaging.z13.web.core.windows.net/pr-25503/docs/articles/features/using-wayland.html); the [released docs](https://platform.uno/docs/articles/features/using-skia-desktop.html) still list X11, so release status is unconfirmed; otherwise XWayland | Native Wayland backend since 12.1 (July 2026), experimental and opt-in; X11 by default ([docs](https://docs.avaloniaui.net/docs/platform-specific-guides/linux)) | Native Wayland display server; sub-windows since 4.5 |
+| XFCE/X11 | Native X11 host | Native, default | Native |
+| Window identity `org.arinn.Shell` | Package name as Wayland app id and `WM_CLASS` | To confirm | To confirm |
+| D-Bus and `arinn-protocol` | .NET D-Bus library, or Rust through generated C# bindings | Same as U | Rust directly through gdext |
+| D-pad directional focus | WinUI XY focus (`XYFocusKeyboardNavigation`), the Xbox TV model | `XYFocus` with Remote, Gamepad and Keyboard modes, strategies and explicit targets; "focus engagement" not implemented ([docs](https://docs.avaloniaui.net/docs/input-interaction/focus)) | Built-in: focus neighbours per control, otherwise the closest control in that direction ([docs](https://docs.godotengine.org/en/4.5/tutorials/ui/gui_navigation.html)) |
+| Light field and effects | Skia, Vulkan by default on Linux since 7.0 (November 2026) | Skia; effects to check | Shaders are native to the engine |
+| RSS ≤ 500 MB | .NET runtime; to measure | .NET runtime; to measure | Small engine runtime; to measure; continuous redraw must use low-processor mode |
+| Android TV fit (weighted) | High: `AndroidTV` feature since 6.7 (September 2026) adds the leanback manifest, banner and focus overrides ([docs](https://platform.uno/docs/articles/features/android-tv.html)) | Medium: Android head with D-pad keys mapped since 11.1; the leanback manifest is written by hand | Medium: Android export; Godot's IME API is not available there, but the shell draws its own keyboard |
+| Licence (owner decision) | Uno: Apache-2.0; .NET: MIT | MIT | MIT |
+| Main risk | Wayland release status; C# is a new language for the project | Wayland backend is experimental | A game engine as an application shell: UI test tooling, accessibility, idle power |
+
+Considered and not added, from general knowledge rather than a full desk
+check: Plasma Bigscreen is KDE's own TV shell (now in the Plasma release
+cycle), but it is Qt/QML and Kirigami, so it is a reference for TV patterns on
+KWin, not an alternative technology; iced and GPUI have no Android target;
+Makepad has a very small ecosystem; JavaFX and LVGL do not fit the Hearth light
+design at 4K.
+
 **Main risks to test first in stage B:**
 
 - QR: none new; Qt's focus and offscreen-test issues remain by design.
@@ -278,5 +306,5 @@ Recorded on 2026-12-01:
 
 ## Open decisions for the owner
 
-- Select at most two candidates for stage B from QR, F, K and S.
+- Select at most two candidates for stage B from QR, F, K, S, U, A and G.
 - Accept or refuse the licences of the selected candidates.

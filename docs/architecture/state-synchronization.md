@@ -27,7 +27,7 @@ State crosses three process boundaries: an external application or service → p
 | Provider generation + revision, aggregated through `Daemon1.StateChanged(provider, capability, generation, revision)` | `Application1`, `Browser1`, `Media1`, `Library1` and its sub-interfaces, `Downloads1` |
 | Epoch + revision in the read and in `Changed(epoch, revision)` | `SystemStatus1`, `Background1`, `MediaAssociation1`, `ReturnAssociation1`; `WebShortcutIcons1` has epoch and revision without a signal |
 | Revision only, `Changed(revision)` | `Favorites1`, `WebShortcuts1`; `MusicPins1` has a revision without a signal |
-| Signal without revision | `Daemon1.Changed` (status; the read carries `revision = 0`), `Daemon1.ProvidersChanged`, `Browse1.RecentChanged`, `Settings1.SettingsChanged(provider)`, `MediaWindow1.Changed(generation)`, `Operation1.Changed` |
+| Signal without revision | `Daemon1.Changed` (status; the read carries a revision since step 1d, the signal none), `Daemon1.ProvidersChanged`, `Browse1.RecentChanged`, `Settings1.SettingsChanged(provider)`, `MediaWindow1.Changed(generation)`, `Operation1.Changed` |
 | Pull only | `Music1`, `MusicController1`, `SystemControl1` |
 
 ### Confirmed defects
@@ -97,9 +97,9 @@ Each step is one or more ordinary tasks (one issue, one branch, one pull request
 | 3c | `MusicCatalog` and `MusicRoom` on `PublishedStateClient`; polling timers removed except recovery | No | 2, 3b | Not started |
 | 4a | Operation visibility: additive `Operation1` method and SDK command results with the published revision | Yes | 3a merged | Not started |
 | 4b | `CommandTracker` in the shell; remove timed post-command reads | No | 2, 4a | Not started |
-| 5a | Epochs, revisions and signals for daemon-owned state that lacks them, as additive methods or signals: status, providers, browse recents, settings, system control where displayed, the `Operation1` lifecycle (revision in `Get` and `Changed`), `Favorites1` and `WebShortcuts1` (epoch), and `MusicPins1` (change signal) | Yes | 4a merged | Not started |
-| 5b | Daemon published-state helper and migration of daemon-owned interfaces and their shell consumers (favorites, web shortcuts, music pins, operations) | No | 5a | Not started |
-| 6 | Event-driven inventory and confirmed activation in the KWin and X11 adapters | Yes: `PlatformWindows1.Activate` success changes from dispatch to observed activation in `platform-windows.md` (amends ADR-0039); the adapter transport is internal | 0; operator tests need owner permission | Not started |
+| 5a | Epochs, revisions and signals for daemon-owned state that lacks them, as additive methods or signals: status, providers, browse recents, settings, system control where displayed, the `Operation1` lifecycle (revision in `Get` and `Changed`), `Favorites1` and `WebShortcuts1` (epoch), `MediaWindow1` (revision in the read and `Changed`), and `MusicPins1` and `WebShortcutIcons1` (change signal) | Yes | 4a merged | Not started |
+| 5b | Daemon published-state helper and migration of daemon-owned interfaces and their shell consumers (favorites, web shortcuts and their icons, music pins, media window, operations) | No | 5a | Not started |
+| 6 | Event-driven inventory and confirmed activation in the KWin and X11 adapters | Yes: `PlatformWindows1.Activate` success changes from dispatch to observed activation in `platform-windows.md` (amends ADR-0039); a target that is already active counts as observed at once, and the wait for activation starts before dispatch; the adapter transport is internal | 0; operator tests need owner permission | Not started |
 | 7 | Shared fault-scenario suite for every published state on a private bus; architecture check that flags new hand-written D-Bus state readers in the shell | No | 2, 5b | Not started |
 
 ### Exit criteria

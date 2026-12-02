@@ -136,7 +136,9 @@ because a timed-out side effect can already have happened.
 not that the window or application exited: a save dialog may keep it open.
 `Activate` success means dispatch to the specified window, not proof it gained
 focus; use later inventory to observe foreground state. ADR-0147 changes this to
-success only when the window is observed active, otherwise `Timeout`; the
+success only when the window is observed active, otherwise `Timeout`. A target
+that is already active counts as observed at once, and the wait for activation
+starts before the request is dispatched, so no event is missed. The
 contract here changes together with the adapters in step 6 of the
 [state synchronization plan](state-synchronization.md). A supported request may
 still fail with `PermissionDenied`, `Unavailable` or another normalized error.

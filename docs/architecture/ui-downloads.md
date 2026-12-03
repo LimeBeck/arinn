@@ -176,19 +176,34 @@ asynchronously, the same way `LibraryCatalog` reads `Library1`:
   - repeated or empty output ids;
   - an id (job, output, ref) over 256 bytes or with NUL, or a title, error
     message or output title over 8 KiB or with NUL.
-- It reloads on `Daemon1.StateChanged` with capability `download` and on
-  `ProvidersChanged`. A 30 s timer is only a fallback. A read during which a
-  newer notification arrived is dropped and read again instead of published,
-  at most three times in a row so a busy queue still updates.
-- `catalogChanged` is emitted only when the jobs or `downloadsState` changed;
-  a reload that finds the same snapshot is silent.
+- Reading runs on `PublishedStateClient`
+  (`apps/arinn-shell/published_state_client.{h,cpp}`), the shared client of
+  [state synchronization](state-synchronization.md) (ADR-0147). It reloads on
+  `Daemon1.StateChanged` with capability `download` and on `ProvidersChanged`.
+  A read during which a newer notification arrived is dropped and read again
+  instead of published, at most three times in a row so a busy queue still
+  updates. A failed read is retried after 1 s, doubling to 30 s, and at once on
+  a new notification. A 30 s poll is only a fallback for lost notifications.
+- A failed, partial or torn read never erases the shown queue. When every
+  provider fails, or the daemon's status or provider list cannot be read
+  while the daemon keeps its bus name, the last complete queue stays and
+  `stale` is true. When only some providers fail, the others' rows update and
+  each failed provider keeps its rows from the last queue while its
+  generation is unchanged; `stale` is true as well. A new daemon owner, a
+  provider that leaves or restarts under a new generation, or a complete read
+  replaces those rows.
+- `catalogChanged` is emitted only when the jobs, `downloadsState` or `stale`
+  changed; a reload that finds the same snapshot is silent.
 
 | `downloadsState` | When |
 | --- | --- |
-| `loading` | Before the first read |
-| `unavailable` | No daemon; no ready download provider; every backend unavailable with nothing cached; every provider answered `Unavailable` |
-| `error` | The daemon's provider list could not be read, or every provider failed otherwise |
-| `empty`, `populated` | The queue was read |
+| `loading` | Before the first read, and after the daemon gets a new owner |
+| `unavailable` | No ready download provider, or every backend unavailable with nothing cached; before any queue was shown, also a status read that failed or every provider answering `Unavailable` |
+| `error` | Before any queue was shown: the provider list could not be read, or every provider failed otherwise |
+| `empty`, `populated` | A queue was read; it stays shown, with `stale` set, while later reads fail |
+
+The view does not show `stale` yet; the queue looks the same as after a good
+read.
 
 Rows map the contract to the view's job fields:
 

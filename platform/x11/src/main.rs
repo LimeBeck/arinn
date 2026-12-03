@@ -573,18 +573,26 @@ struct Activation {
     /// The window watch's activation mark taken before the request.
     mark: u64,
     deadline: tokio::time::Instant,
+    /// The window watch saw the window active before the latest refresh.
+    seen: bool,
     done: oneshot::Sender<&'static str>,
 }
-/// The outcome of a waiting activation, if it has one: observed active in a
-/// snapshot or by the window watch, gone, or out of time.
+/// The outcome of a waiting activation after a published refresh, if it has
+/// one: observed active in that snapshot or by the window watch before it,
+/// gone, or out of time. An activation the watch saw only after the refresh
+/// (`seen_now`) waits for the next one, so the acknowledgement never
+/// overtakes the inventory that shows the window active.
 fn activation_outcome(
     xid: u32,
     snapshot: &Snapshot,
-    seen: bool,
+    seen_before: bool,
+    seen_now: bool,
     expired: bool,
 ) -> Option<&'static str> {
-    if seen || snapshot.active == Some(xid) {
+    if seen_before || snapshot.active == Some(xid) {
         Some("")
+    } else if seen_now {
+        None
     } else if !snapshot.rows.iter().any(|r| r.xid == xid) {
         Some("NotFound")
     } else if expired {
@@ -901,6 +909,7 @@ async fn run(actor: &Arc<Mutex<Actor>>, power: &mut power_owner::PowerOwner) -> 
                             xid,
                             mark,
                             deadline: tokio::time::Instant::now() + ACTIVATION_WAIT,
+                            seen: false,
                             done: pending.done,
                         });
                         (update, None)
@@ -943,16 +952,22 @@ async fn run(actor: &Arc<Mutex<Actor>>, power: &mut power_owner::PowerOwner) -> 
         if let Some((done, error)) = completion {
             let _ = done.send(error);
         }
-        if let Some(waiting) = activation.take() {
+        if let Some(mut waiting) = activation.take() {
             let seen = watch
                 .as_ref()
                 .is_some_and(|w| w.activations.seen_since(waiting.mark, waiting.xid));
             let expired = tokio::time::Instant::now() >= waiting.deadline;
-            match activation_outcome(waiting.xid, &update.snapshot, seen, expired) {
+            match activation_outcome(waiting.xid, &update.snapshot, waiting.seen, seen, expired) {
                 Some(error) => {
                     let _ = waiting.done.send(error);
                 }
-                None => activation = Some(waiting),
+                None => {
+                    if seen && !waiting.seen {
+                        changes.notify_one();
+                    }
+                    waiting.seen = seen;
+                    activation = Some(waiting);
+                }
             }
         }
     }
@@ -1167,8 +1182,10 @@ mod tests {
     use super::*;
     use x11rb::protocol::xproto::ConnectionExt as _;
     /// ADR-0147: an activation succeeds once its window is observed active,
-    /// in a snapshot or by the window watch. A vanished window is
-    /// `NotFound`, and only an unobserved one times out.
+    /// in a published snapshot or by the window watch before it. A window
+    /// the watch saw only after the snapshot waits for the next one, even
+    /// at the deadline. A vanished window is `NotFound`, and only an
+    /// unobserved one times out.
     #[test]
     fn an_activation_waits_for_its_window_to_be_observed_active() {
         let row = |xid| Row {
@@ -1190,18 +1207,26 @@ mod tests {
             compositor: false,
         };
         let shell = snapshot(&[1, 2], Some(9));
-        assert_eq!(activation_outcome(1, &shell, false, false), None);
-        assert_eq!(activation_outcome(1, &shell, false, true), Some("Timeout"));
+        assert_eq!(activation_outcome(1, &shell, false, false, false), None);
         assert_eq!(
-            activation_outcome(1, &snapshot(&[1, 2], Some(1)), false, false),
+            activation_outcome(1, &shell, false, false, true),
+            Some("Timeout")
+        );
+        assert_eq!(
+            activation_outcome(1, &snapshot(&[1, 2], Some(1)), false, false, false),
+            Some("")
+        );
+        assert_eq!(activation_outcome(1, &shell, false, true, true), None);
+        assert_eq!(
+            activation_outcome(1, &snapshot(&[2], Some(9)), false, true, false),
+            None
+        );
+        assert_eq!(
+            activation_outcome(1, &snapshot(&[1, 2], Some(2)), true, true, true),
             Some("")
         );
         assert_eq!(
-            activation_outcome(1, &snapshot(&[1, 2], Some(2)), true, true),
-            Some("")
-        );
-        assert_eq!(
-            activation_outcome(1, &snapshot(&[2], Some(9)), false, false),
+            activation_outcome(1, &snapshot(&[2], Some(9)), false, false, false),
             Some("NotFound")
         );
     }

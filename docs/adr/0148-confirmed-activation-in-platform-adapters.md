@@ -21,10 +21,11 @@ The wire stays as it is: same methods, arguments and error names. Only the meani
 - **Activation.** An adapter acknowledges `activate` with success only after it observes the target active. If it does not within 2 seconds, it acknowledges `Timeout`; a target that disappears meanwhile gives `NotFound`.
   - A target that is already active counts as observed at once.
   - The wait begins before the request is dispatched.
+  - The success acknowledgement follows the committed inventory that reflects the observation. It never overtakes an inventory that still shows the previous active window. An observed activation no longer times out while that publication completes.
   - The 2-second wait stays well inside the daemon's 5-second execution budget and the 5-second `NextControl` heartbeat.
   - `close` still reports accepted dispatch.
 - **KWin observation.** The KWin adapter observes activation through `windowActivated` for the target, or `workspace.activeWindow` being the target after dispatch. KWin changes `activeWindow` only when it has activated a window, so this reads compositor state rather than echoing the request. A `windowActivated` reported while the adapter is still dispatching counts.
-- **X11 observation.** The EWMH adapter observes activation through `_NET_ACTIVE_WINDOW`. A snapshot naming the target counts, and so does a value the window watch recorded after the mark taken before dispatch. The watch is a second, listen-only X connection, and it keeps the last 64 activations.
+- **X11 observation.** The EWMH adapter observes activation through `_NET_ACTIVE_WINDOW`. A snapshot naming the target counts, and so does a value the window watch recorded after the mark taken before dispatch. The watch is a second, listen-only X connection, and it keeps the last 64 activations. A value the watch records only after the latest published snapshot is acknowledged after the next refresh and publication.
 - **KWin inventory.** The KWin adapter publishes inventory on these events, without waiting for the watchdog:
   - window added, removed or activated;
   - per-window fullscreen, output, class and desktop-file changes.
@@ -57,8 +58,9 @@ The deterministic tests below cover this decision. Real KWin and xfwm4 behaviour
 
 - **KWin.** Adapter tests in `tests/integration/kwin_adapter.test.cjs` cover:
   - confirmation only after `windowActivated`;
+  - the acknowledgement only after the commit that shows the target active;
   - `Timeout` after 2 s without losing the platform generation;
   - an already active target, a removed target and a reset generation;
   - event-driven publication;
   - coalescing during a publication.
-- **X11.** Tests in `platform/x11` cover the window watch (Xvfb), the activation outcome and the activation wait for accepted commands only.
+- **X11.** Tests in `platform/x11` cover the window watch (Xvfb), the activation outcome and the activation wait for accepted commands only. End-to-end tests on Xvfb cover the acknowledgement order, also against a window manager that activates at once.

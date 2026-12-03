@@ -279,7 +279,7 @@ function poll() {
     });
 }
 function checkDaemon() {
-    if (activation && !activation.dispatching && Date.now() - activation.at >= activationWaitMs)
+    if (activation && !activation.dispatching && !activation.observed && Date.now() - activation.at >= activationWaitMs)
         settleActivation("Timeout", "not_observed");
     // KWin drops error callbacks entirely. A timer must recover both failed
     // calls and requests that never receive a callback; no tight retry loop.
@@ -398,11 +398,8 @@ workspace.windowAdded.connect(w => {
 workspace.windowActivated.connect(w => {
     report(w);
     if (playback && w && !isShell(w)) releasePlayback(false);
+    if (activation && w && activation.window === w) activation.observed = true;
     publishInventory();
-    if (activation && w && activation.window === w) {
-        if (activation.dispatching) activation.observed = true;
-        else settleActivation("");
-    }
 });
 workspace.windowRemoved.connect(w => {
     mappedSinceStart.delete(w);
@@ -414,7 +411,7 @@ workspace.windowRemoved.connect(w => {
     else if (playback && playback.shell === w) releasePlayback(false);
     windowTokens.delete(w);
     if (id(w) === target) { detachedTarget = target; target = ""; if (homeVisible) reportHome(false); }
-    if (activation && activation.window === w) settleActivation("NotFound", "window_removed");
+    if (activation && activation.window === w && !activation.observed) settleActivation("NotFound", "window_removed");
     publishInventory();
 });
 
@@ -435,7 +432,9 @@ let controllingAt = 0;
 // fails with Timeout (ADR-0147). KWin changes activeWindow only when it has
 // activated a window, so reading it is an observation, not an echo of the
 // request. The wait stays well inside the daemon's 5-second execution budget
-// and the 5-second NextControl heartbeat.
+// and the 5-second NextControl heartbeat. An observed activation is
+// acknowledged once the committed inventory is current, so the
+// acknowledgement never overtakes the inventory that shows it.
 const activationWaitMs = 2000;
 let activation = null;
 function settleActivation(error, reason) {
@@ -507,7 +506,10 @@ function publishInventory() {
     if (!platformGeneration || publishingAt) return;
     const rows = inventory();
     const fingerprint = JSON.stringify(rows);
-    if (fingerprint === inventoryFingerprint) { publishMedia(); publishReturn(); return; }
+    if (fingerprint === inventoryFingerprint) {
+        if (activation && activation.observed && !activation.dispatching) settleActivation("");
+        publishMedia(); publishReturn(); return;
+    }
     if (rows.length > 100000 || inventoryRevision >= 2147483647) { resetInventory(); return; }
     const serial = inventorySerial, generation = platformGeneration, revision = inventoryRevision + 1;
     publishingAt = Date.now();
@@ -584,7 +586,8 @@ function pollControl() {
                     reportHome(false);
                     if (activation !== pending) return;
                     pending.dispatching = false;
-                    if (pending.observed || workspace.activeWindow === w) settleActivation("");
+                    if (workspace.activeWindow === w) pending.observed = true;
+                    if (pending.observed) publishInventory();
                     return;
                 }
                 complete("");

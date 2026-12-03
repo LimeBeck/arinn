@@ -15,7 +15,9 @@ use std::{
 };
 use support::{Adapter, Desktop, Home, Media, Returns, bus};
 use tokio::sync::mpsc;
-use x11rb::{connection::Connection as _, protocol::Event, protocol::xproto::*};
+use x11rb::{
+    connection::Connection as _, protocol::Event, protocol::xproto::*, wrapper::ConnectionExt as _,
+};
 
 const GENERATION: &str = "50000000-0000-4000-8000-000000000148";
 
@@ -273,6 +275,102 @@ async fn an_activation_is_acknowledged_once_the_window_is_active() -> Result<()>
         .await?;
     assert!(committed <= at, "the active window is published first");
     Ok(())
+}
+
+/// A window manager that carries out every activation request at once, as
+/// a real one does, from its own connection. It stops when dropped.
+struct InstantManager {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<Result<()>>>,
+}
+impl InstantManager {
+    fn start(desktop: &Desktop) -> Result<Self> {
+        let (c, screen) = x11rb::connect(Some(&desktop.display))?;
+        let root = c.setup().roots[screen].root;
+        let active = c.intern_atom(false, b"_NET_ACTIVE_WINDOW")?.reply()?.atom;
+        c.change_window_attributes(
+            root,
+            &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY),
+        )?
+        .check()?;
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = std::thread::spawn(move || -> Result<()> {
+            while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                match c.poll_for_event()? {
+                    Some(Event::ClientMessage(m)) if m.type_ == active => {
+                        c.change_property32(
+                            PropMode::REPLACE,
+                            root,
+                            active,
+                            AtomEnum::WINDOW,
+                            &[m.window],
+                        )?;
+                        c.flush()?;
+                    }
+                    Some(_) => {}
+                    None => std::thread::sleep(Duration::from_micros(200)),
+                }
+            }
+            Ok(())
+        });
+        Ok(Self {
+            stop,
+            thread: Some(thread),
+        })
+    }
+}
+impl Drop for InstantManager {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// ADR-0147: when the window manager activates the window at once, the
+/// acknowledgement still never overtakes the inventory that shows the
+/// window active.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires Xvfb and dbus-daemon; spawns an isolated X server and session bus, never uses the real ones"]
+async fn an_immediate_activation_is_published_before_its_acknowledgement() -> Result<()> {
+    let s = session().await?;
+    let _manager = InstantManager::start(&s.desktop)?;
+    for round in 0..10 {
+        let sent = Instant::now();
+        let request = s.daemon.activate(&s.token).await?;
+        let (at, error) = s
+            .daemon
+            .completed(&request, Duration::from_secs(3))
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}: {:?}", s.adapter.log()))?;
+        assert_eq!(error, "", "round {round}");
+        ensure!(
+            s.received_active_before(sent, at),
+            "round {round}: acknowledged before the active window was published"
+        );
+        let back = Instant::now();
+        s.desktop.activate(s.shell)?;
+        s.desktop.c.flush()?;
+        s.daemon
+            .commit(back, Duration::from_secs(3), |rows| rows[0].1 & 1 == 0)
+            .await?;
+    }
+    Ok(())
+}
+impl Session {
+    /// Whether an inventory committed between `after` and `until` shows the
+    /// application window active.
+    fn received_active_before(&self, after: Instant, until: Instant) -> bool {
+        self.daemon
+            .received
+            .lock()
+            .unwrap()
+            .commits
+            .iter()
+            .any(|(at, rows)| *at >= after && *at <= until && rows[0].1 & 1 == 1)
+    }
 }
 
 /// ADR-0147: an activation the window manager never carries out fails with

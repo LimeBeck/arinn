@@ -582,6 +582,36 @@ test('ADR-0147: activate succeeds only once KWin reports the window active', () 
     assert.equal(f.acknowledgements.length, acks + 1, 'one acknowledgement per request');
 });
 
+test('ADR-0147: an activation is acknowledged only after the inventory showing it is committed', () => {
+    const f = fixture({ deferInventory: true });
+    const flush = () => { while (f.commitReplies.length) f.commitReplies.shift()(); };
+    flush();
+    const token = f.snapshots.at(-1).rows[0][0];
+    f.show();
+    flush();
+    assert.equal(f.snapshots.at(-1).rows[0][3] & 1, 0);
+    f.refuseFocus(f.activity);
+    const acks = f.acknowledgements.length;
+    f.command('activate', token);
+    f.focus(f.activity);
+    assert.equal(f.commitReplies.length, 1, 'the activation is being published');
+    assert.equal(f.acknowledgements.length, acks, 'the acknowledgement waits for the commit');
+    f.advance(2500); f.refresh();
+    assert.equal(f.acknowledgements.length, acks, 'an observed activation does not time out');
+    f.commitReplies.shift()();
+    assert.equal(f.snapshots.at(-1).rows[0][3] & 1, 1);
+    assert.deepEqual(f.acknowledgements.slice(acks).map(a => a[2]), ['']);
+
+    f.show();
+    flush();
+    const before = f.acknowledgements.length;
+    f.command('activate', token);
+    assert.equal(f.commitReplies.length, 1, 'an immediate activation is being published');
+    assert.equal(f.acknowledgements.length, before);
+    f.commitReplies.shift()();
+    assert.deepEqual(f.acknowledgements.slice(before).map(a => a[2]), ['']);
+});
+
 test('ADR-0147: an activation KWin never reports fails with Timeout and keeps the inventory', () => {
     const f = fixture();
     const token = f.snapshots.at(-1).rows[0][0];

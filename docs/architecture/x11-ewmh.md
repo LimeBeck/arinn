@@ -159,7 +159,9 @@ current inventory before dispatch. The shell receives all-desktops, fullscreen/a
 activation EWMH messages; ordinary activation and close also use EWMH messages.
 Close acknowledges checked request dispatch. Activation is acknowledged only once
 `_NET_ACTIVE_WINDOW` names the target, in a snapshot or among the activations the
-window watch recorded since just before dispatch. Otherwise it fails with
+window watch recorded since just before dispatch. A value the watch records after
+the latest published snapshot waits for the next refresh and publication, so the
+acknowledgement follows the inventory that reflects it. Otherwise it fails with
 `Timeout` after 2 seconds, or `NotFound` if the window is gone
 ([ADR-0148](../adr/0148-confirmed-activation-in-platform-adapters.md)). The window
 manager keeps its focus and placement policy, so this is not proof of desktop
@@ -505,10 +507,11 @@ ignored `window_watch` tests check which root and client property changes wake t
 loop (not other root properties, unlisted windows or titles) and that activations
 after a mark are recorded. The ignored end-to-end tests in
 `platform/x11/tests/confirmed_activation.rs` use a scripted daemon, with the test as
-window manager. They check three things (ADR-0148):
+window manager. They check four things (ADR-0148):
 
 - an activation is acknowledged only after `_NET_ACTIVE_WINDOW` names the target,
   and after the inventory that shows it active;
+- that order holds when the window manager activates the window at once;
 - one that never happens fails with `Timeout` after about 2 s;
 - fullscreen changes reach the daemon within 0.2 s.
 

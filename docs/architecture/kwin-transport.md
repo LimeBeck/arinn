@@ -101,7 +101,8 @@ to force kill. For `activate`, success means the adapter observed the window
 active. Otherwise it completes with `Timeout` after 2 seconds, or with `NotFound`
 if the window disappears meanwhile. The wait starts before dispatch. KWin reports
 the activation with `windowActivated`, or `workspace.activeWindow` is already the
-target. EWMH reports it with `_NET_ACTIVE_WINDOW`
+target. EWMH reports it with `_NET_ACTIVE_WINDOW`. The success acknowledgement
+follows the committed inventory that reflects the activation
 ([ADR-0148](../adr/0148-confirmed-activation-in-platform-adapters.md)).
 Timeout is an unknown outcome and requires reconciliation.
 

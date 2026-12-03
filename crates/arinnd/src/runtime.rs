@@ -137,6 +137,9 @@ pub struct Core {
     progress: Arc<Mutex<progress::Progress>>,
     /// Serializes settings writes to config.toml (ADR-0065).
     settings_lock: Arc<Mutex<()>>,
+    /// Orders `Daemon1.Status` reads, so a later revision never carries an
+    /// earlier provider availability (ADR-0147, SY-05).
+    status_order: Arc<Mutex<()>>,
     texts: Arc<texts_routing::Router>,
     download_import_lock: Arc<Mutex<()>>,
     downloads: Arc<Mutex<BTreeMap<String, download_routing::DownloadState>>>,
@@ -169,7 +172,29 @@ fn failed(info: &mut ProviderInfo, error: ErrorCode) {
     info.error_at = now();
     info.recovered_at = 0;
 }
+/// The provider fields a refresh can change. Any change is announced with
+/// `ProvidersChanged`, also at an unchanged catalogue revision (ADR-0147); a
+/// repeated identical failure only moves `error_at` and is not announced again.
+fn observed(info: &ProviderInfo) -> (String, String, u64, String, u64) {
+    (
+        info.runtime_state.clone(),
+        info.backend_state.clone(),
+        info.revision,
+        info.last_error.clone(),
+        info.recovered_at,
+    )
+}
 impl Core {
+    /// Captures provider availability and assigns the status revision as one
+    /// step; `available` reads the registry.
+    async fn ordered_status(
+        &self,
+        available: impl std::future::Future<Output = bool>,
+    ) -> arinn_protocol::Status {
+        let _order = self.status_order.lock().await;
+        let available = available.await;
+        self.platform.status(&self.epoch, available).await
+    }
     pub fn new(connection: &Connection, paths: Paths, runtime_dir: PathBuf) -> Self {
         let epoch = Uuid::new_v4().to_string();
         let windows = crate::windows::Windows::new(&epoch);
@@ -192,6 +217,7 @@ impl Core {
             browser_launch: Arc::new(Mutex::new(())),
             progress: Arc::default(),
             settings_lock: Arc::default(),
+            status_order: Arc::default(),
             texts: Arc::default(),
             download_import_lock: Arc::default(),
             downloads: Arc::default(),
@@ -939,6 +965,7 @@ impl Core {
             if p.owner != owner || p.info.generation != generation {
                 return;
             }
+            let before = observed(&p.info);
             let mut signal = None;
             match result {
                 Ok((revision, data, backend)) => {
@@ -973,12 +1000,15 @@ impl Core {
                 }
                 Err(error) => failed(&mut p.info, error),
             }
+            let announce = observed(&p.info) != before;
             drop(state);
-            if let Some(revision) = signal {
-                if let Ok(emitter) = SignalEmitter::new(&self.connection, production::PATH) {
-                    let _ = Daemon::state_changed(&emitter, &id, "browser", &generation, revision)
-                        .await;
-                }
+            if let Some(revision) = signal
+                && let Ok(emitter) = SignalEmitter::new(&self.connection, production::PATH)
+            {
+                let _ =
+                    Daemon::state_changed(&emitter, &id, "browser", &generation, revision).await;
+            }
+            if announce {
                 self.changed().await;
             }
         }
@@ -1031,6 +1061,7 @@ impl Core {
             if p.owner != owner || p.info.generation != generation {
                 return;
             }
+            let before = observed(&p.info);
             let mut signal = None;
             match result {
                 Ok((revision, data, backend)) => {
@@ -1065,13 +1096,15 @@ impl Core {
                 }
                 Err(error) => failed(&mut p.info, error),
             }
+            let announce = observed(&p.info) != before;
             drop(state);
-            if let Some(revision) = signal {
-                if let Ok(emitter) = SignalEmitter::new(&self.connection, production::PATH) {
-                    let _ =
-                        Daemon::state_changed(&emitter, &id, "application", &generation, revision)
-                            .await;
-                }
+            if let Some(revision) = signal
+                && let Ok(emitter) = SignalEmitter::new(&self.connection, production::PATH)
+            {
+                let _ = Daemon::state_changed(&emitter, &id, "application", &generation, revision)
+                    .await;
+            }
+            if announce {
                 self.changed().await;
             }
         }
@@ -1692,18 +1725,24 @@ fn cancel_error(error: zbus::Error) -> ErrorCode {
 }
 fn normalize_error(error: zbus::Error) -> ErrorCode {
     if let zbus::Error::MethodError(name, _, _) = error {
-        match name.as_str() {
-            "org.arinn.Error1.NotFound" => ErrorCode::NotFound,
-            "org.arinn.Error1.Unsupported" => ErrorCode::Unsupported,
-            "org.arinn.Error1.PermissionDenied" => ErrorCode::PermissionDenied,
-            "org.arinn.Error1.InvalidArgument" => ErrorCode::InvalidArgument,
-            "org.arinn.Error1.Conflict" => ErrorCode::Conflict,
-            "org.arinn.Error1.Timeout" => ErrorCode::Timeout,
-            "org.arinn.Error1.Cancelled" => ErrorCode::Cancelled,
-            _ => ErrorCode::Unavailable,
-        }
+        error_code(name.as_str())
     } else {
         ErrorCode::Unavailable
+    }
+}
+/// A provider's normalized error keeps its meaning; only names outside the
+/// `org.arinn.Error1` set become `Unavailable` (ADR-0147, SY-12).
+fn error_code(name: &str) -> ErrorCode {
+    match name {
+        "org.arinn.Error1.NotFound" => ErrorCode::NotFound,
+        "org.arinn.Error1.Unsupported" => ErrorCode::Unsupported,
+        "org.arinn.Error1.PermissionDenied" => ErrorCode::PermissionDenied,
+        "org.arinn.Error1.InvalidArgument" => ErrorCode::InvalidArgument,
+        "org.arinn.Error1.Conflict" => ErrorCode::Conflict,
+        "org.arinn.Error1.Timeout" => ErrorCode::Timeout,
+        "org.arinn.Error1.Cancelled" => ErrorCode::Cancelled,
+        "org.arinn.Error1.Internal" => ErrorCode::Internal,
+        _ => ErrorCode::Unavailable,
     }
 }
 /// Ignore redundant/stale signals; the fallback timer still refreshes backend metadata.
@@ -1858,15 +1897,16 @@ impl Daemon {
     }
 
     async fn status(&self) -> (arinn_protocol::Status,) {
-        let available = self
-            .core
-            .state
-            .lock()
-            .await
-            .providers
-            .values()
-            .any(|p| p.info.runtime_state == "ready");
-        (self.core.platform.status(&self.core.epoch, available).await,)
+        let core = &self.core;
+        let available = async {
+            core.state
+                .lock()
+                .await
+                .providers
+                .values()
+                .any(|p| p.info.runtime_state == "ready")
+        };
+        (core.ordered_status(available).await,)
     }
     /// Version and build id of this daemon (ADR-0097), fixed at build time.
     #[zbus(out_args("version", "build_id"))]

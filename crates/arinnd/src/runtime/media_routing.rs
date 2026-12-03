@@ -225,6 +225,7 @@ impl Core {
             if p.owner != owner || p.info.generation != generation {
                 return;
             }
+            let before = (observed(&p.info), p.features.clone());
             let mut signal = None;
             let mut window_changed = false;
             match result {
@@ -284,12 +285,14 @@ impl Core {
             }
             let sessions = (!p.sessions.is_empty() || p.info.runtime_state == "ready")
                 .then(|| p.sessions.clone());
+            let announce = (observed(&p.info), p.features.clone()) != before;
             drop(state);
-            if let Some(revision) = signal {
-                if let Ok(emitter) = SignalEmitter::new(&self.connection, production::PATH) {
-                    let _ =
-                        Daemon::state_changed(&emitter, &id, "media", &generation, revision).await;
-                }
+            if let Some(revision) = signal
+                && let Ok(emitter) = SignalEmitter::new(&self.connection, production::PATH)
+            {
+                let _ = Daemon::state_changed(&emitter, &id, "media", &generation, revision).await;
+            }
+            if announce {
                 self.changed().await;
             }
             let window_path = if window_changed {

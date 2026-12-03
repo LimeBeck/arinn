@@ -223,6 +223,15 @@ fn dbus_name(path: &Path) -> Option<String> {
     zbus::names::WellKnownName::try_from(stem).ok()?;
     Some(stem.into())
 }
+/// The catalogue after a discovery attempt. A failed discovery keeps the
+/// last good catalogue: an empty one would be published as a real change and
+/// hide every application until the next successful scan (ADR-0147, SY-10).
+pub fn after_discovery(
+    last: BTreeMap<String, Entry>,
+    result: Result<BTreeMap<String, Entry>, ErrorCode>,
+) -> BTreeMap<String, Entry> {
+    result.unwrap_or(last)
+}
 fn collect(
     root: &Path,
     dir: &Path,
@@ -372,6 +381,22 @@ mod tests {
         fs::write(path, body).unwrap();
     }
     const ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Base\nExec=fixture %U\n";
+    #[test]
+    fn a_failed_rediscovery_keeps_the_last_good_catalogue() {
+        let (_tree, s) = setup();
+        put(&s.roots[0], "fixture.desktop", ENTRY);
+        let last = after_discovery(BTreeMap::new(), s.discover());
+        assert_eq!(last.len(), 1);
+        // A tree deeper than discovery accepts makes the whole scan fail.
+        let deep = (0..34).fold(s.roots[1].clone(), |path, i| path.join(format!("d{i}")));
+        fs::create_dir_all(&deep).unwrap();
+        let failed = s.discover();
+        assert_eq!(failed, Err(ErrorCode::InvalidArgument));
+        assert_eq!(after_discovery(last.clone(), failed), last);
+        fs::remove_dir_all(s.roots[1].join("d0")).unwrap();
+        put(&s.roots[1], "other.desktop", ENTRY);
+        assert_eq!(after_discovery(last, s.discover()).len(), 2);
+    }
     #[test]
     fn optional_icon_references_are_discovered_without_hiding_apps() {
         let (_tree, s) = setup();

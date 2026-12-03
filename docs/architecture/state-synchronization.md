@@ -27,7 +27,7 @@ State crosses three process boundaries: an external application or service → p
 | Provider generation + revision, aggregated through `Daemon1.StateChanged(provider, capability, generation, revision)` | `Application1`, `Browser1`, `Media1`, `Library1` and its sub-interfaces, `Downloads1` |
 | Epoch + revision in the read and in `Changed(epoch, revision)` | `SystemStatus1`, `Background1`, `MediaAssociation1`, `ReturnAssociation1`; `WebShortcutIcons1` has epoch and revision without a signal |
 | Revision only, `Changed(revision)` | `Favorites1`, `WebShortcuts1`; `MusicPins1` has a revision without a signal |
-| Signal without revision | `Daemon1.Changed` (status; the read carries `revision = 0`), `Daemon1.ProvidersChanged`, `Browse1.RecentChanged`, `Settings1.SettingsChanged(provider)`, `MediaWindow1.Changed(generation)`, `Operation1.Changed` |
+| Signal without revision | `Daemon1.Changed` (status; the read carries a revision since step 1d, the signal none), `Daemon1.ProvidersChanged`, `Browse1.RecentChanged`, `Settings1.SettingsChanged(provider)`, `MediaWindow1.Changed(generation)`, `Operation1.Changed` |
 | Pull only | `Music1`, `MusicController1`, `SystemControl1` |
 
 ### Confirmed defects
@@ -85,21 +85,21 @@ Each step is one or more ordinary tasks (one issue, one branch, one pull request
 | Step | Scope | Contract change | Depends on | Status |
 | --- | --- | --- | --- | --- |
 | 0 | Accept ADR-0147; update specification §9.3–§9.5 and the implementation baseline; add *Amended by* links to ADR-0020 and ADR-0122 | No | Owner | Done in [#914](https://github.com/LimeBeck/arinn/pull/914) |
-| 1a | SY-07: `LibraryCatalog` keeps the last complete snapshot on failure | No | 0 | In review: [#919](https://github.com/LimeBeck/arinn/pull/919) |
-| 1b | SY-08, SY-09: only a command for the shown source holds `MusicCatalog`'s state read back, and session reads are coalesced. Transport stays busy while an earlier command is in flight, because the daemon settles one transport at a time | No | 0 | In review: [#920](https://github.com/LimeBeck/arinn/pull/920) |
-| 1c | SY-04: daemon signals provider info changes at an unchanged revision | No | 0 | In review: [#915](https://github.com/LimeBeck/arinn/pull/915) |
-| 1d | SY-05: a real, monotonic status revision in `Platform::status`; signalling status changes stays in step 5a | No | 0 | In review: [#917](https://github.com/LimeBeck/arinn/pull/917) |
-| 1e | SY-10: desktop provider keeps the last good catalogue on discovery failure; reporting a degraded backend needs an SDK change and is not included | No | 0 | In review: [#918](https://github.com/LimeBeck/arinn/pull/918) |
-| 1f | SY-12: map provider `Internal` to `Internal` | No | 0; a trivial test-file merge with 1c | In review: [#916](https://github.com/LimeBeck/arinn/pull/916) |
+| 1a | SY-07: `LibraryCatalog` keeps the last complete snapshot on failure | No | 0 | In review: [#921](https://github.com/LimeBeck/arinn/pull/921) |
+| 1b | SY-08, SY-09: only a command for the shown source holds `MusicCatalog`'s state read back, and session reads are coalesced. Transport stays busy while an earlier command is in flight, because the daemon settles one transport at a time | No | 0 | In review: [#921](https://github.com/LimeBeck/arinn/pull/921) |
+| 1c | SY-04: daemon signals provider info changes at an unchanged revision | No | 0 | In review: [#921](https://github.com/LimeBeck/arinn/pull/921) |
+| 1d | SY-05: a real, monotonic status revision in `Platform::status`; signalling status changes stays in step 5a | No | 0 | In review: [#921](https://github.com/LimeBeck/arinn/pull/921) |
+| 1e | SY-10: desktop provider keeps the last good catalogue on discovery failure; reporting a degraded backend needs an SDK change and is not included | No | 0 | In review: [#921](https://github.com/LimeBeck/arinn/pull/921) |
+| 1f | SY-12: map provider `Internal` to `Internal` | No | 0; a trivial test-file merge with 1c | In review: [#921](https://github.com/LimeBeck/arinn/pull/921) |
 | 2 | `PublishedStateClient` and its tests; migrate `DownloadCatalog`, then one catalogue per pull request (media, library, browser, settings, browse, return association, system status, backend status) | No | 0 | Not started |
 | 3a | Music state signals in the SDK and the music protocol document; position as anchor | Yes (SDK, pre-stable music protocol) | 0; sequenced with [#707](https://github.com/LimeBeck/arinn/issues/707) | Not started |
 | 3b | Daemon music watcher on the shared pattern with `Daemon1.StateChanged` for `music` | No | 3a | Not started |
 | 3c | `MusicCatalog` and `MusicRoom` on `PublishedStateClient`; polling timers removed except recovery | No | 2, 3b | Not started |
 | 4a | Operation visibility: additive `Operation1` method and SDK command results with the published revision | Yes | 3a merged | Not started |
 | 4b | `CommandTracker` in the shell; remove timed post-command reads | No | 2, 4a | Not started |
-| 5a | Epochs, revisions and signals for daemon-owned state that lacks them, as additive methods or signals: status, providers, browse recents, settings, system control where displayed, the `Operation1` lifecycle (revision in `Get` and `Changed`), `Favorites1` and `WebShortcuts1` (epoch), and `MusicPins1` (change signal) | Yes | 4a merged | Not started |
-| 5b | Daemon published-state helper and migration of daemon-owned interfaces and their shell consumers (favorites, web shortcuts, music pins, operations) | No | 5a | Not started |
-| 6 | Event-driven inventory and confirmed activation in the KWin and X11 adapters | Yes: `PlatformWindows1.Activate` success changes from dispatch to observed activation in `platform-windows.md` (amends ADR-0039); the adapter transport is internal | 0; operator tests need owner permission | Not started |
+| 5a | Epochs, revisions and signals for daemon-owned state that lacks them, as additive methods or signals: status, providers, browse recents, settings, system control where displayed, the `Operation1` lifecycle (revision in `Get` and `Changed`), `Favorites1` and `WebShortcuts1` (epoch), `MediaWindow1` (revision in the read and `Changed`), and `MusicPins1` and `WebShortcutIcons1` (change signal) | Yes | 4a merged | Not started |
+| 5b | Daemon published-state helper and migration of daemon-owned interfaces and their shell consumers (favorites, web shortcuts and their icons, music pins, media window, operations) | No | 5a | Not started |
+| 6 | Event-driven inventory and confirmed activation in the KWin and X11 adapters | Yes: `PlatformWindows1.Activate` success changes from dispatch to observed activation in `platform-windows.md` (amends ADR-0039); a target that is already active counts as observed at once, and the wait for activation starts before dispatch; the adapter transport is internal | 0; operator tests need owner permission | Not started |
 | 7 | Shared fault-scenario suite for every published state on a private bus; architecture check that flags new hand-written D-Bus state readers in the shell | No | 2, 5b | Not started |
 
 ### Exit criteria

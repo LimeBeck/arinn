@@ -181,10 +181,12 @@ private:
   quint64 m_commandTicket = 0, m_epoch = 0, m_registryTicket = 0,
           m_pageTicket = 0, m_stateTicket = 0, m_catalogueRevision = 0,
           m_pageRevision = 0;
+  // The source a command in flight writes to.
+  QString m_commandProvider, m_commandGeneration;
   bool m_commandBusy = false, m_pageBusy = false, m_registryBusy = false,
        m_stateBusy = false;
   bool m_activeBusy = false, m_commandWaitingRefresh = false,
-       m_stateError = false;
+       m_stateError = false, m_activeAgain = false;
   QSet<QString> m_pageTokens;
   bool m_uncertainStart = false;
   QString m_startProvider, m_startGeneration, m_startSession;

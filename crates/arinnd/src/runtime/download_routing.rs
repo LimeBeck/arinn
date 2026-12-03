@@ -130,18 +130,6 @@ fn project(job: &Job, record: Option<&DownloadImport>) -> Download {
     )
 }
 
-/// The provider fields a download refresh can change. A repeated identical
-/// failure only moves `error_at` and is not announced again.
-fn observed(info: &ProviderInfo) -> (String, String, u64, String, u64) {
-    (
-        info.runtime_state.clone(),
-        info.backend_state.clone(),
-        info.revision,
-        info.last_error.clone(),
-        info.recovered_at,
-    )
-}
-
 pub(super) async fn read_jobs(
     proxy: &DownloadProviderProxy<'_>,
     generation: &str,

@@ -1,0 +1,6 @@
+- The daemon announces a provider's backend state, read errors and recovery with `ProvidersChanged` even when its catalogue revision is unchanged, so clients no longer show a degraded or failing application, browser, media, library or music provider as healthy (ADR-0147, SY-04).
+- `Daemon1.Status` reports a revision that starts at 1 and increases whenever the reported status changes, instead of always 0, so clients can order status reads (ADR-0147, SY-05).
+- A provider's `org.arinn.Error1.Internal` error reaches clients as `Internal` instead of being reported as a retryable `Unavailable` (ADR-0147, SY-12).
+- The desktop provider keeps its last application list when a rescan fails, instead of publishing an empty list that hid every application until the next successful scan (ADR-0147, SY-10).
+- The Library keeps the catalogue it already shows when a later refresh fails, instead of replacing the whole grid with an error until the next successful read (ADR-0147, SY-07).
+- The Music room reads a newly chosen source at once even while a command for the previous source is still settling, and a session read asked while another is in flight now runs after it instead of waiting for the next timer tick (ADR-0147, SY-08, SY-09).

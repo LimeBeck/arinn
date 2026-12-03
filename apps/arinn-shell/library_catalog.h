@@ -130,6 +130,7 @@ private:
   void applyResumes(const std::shared_ptr<Catalog> &catalog, int index);
   void finishCatalog(const std::shared_ptr<Catalog> &catalog, bool success);
   bool dropReplacedProviders(const QVariantList &providers);
+  bool hasContent() const;
   void publish(bool presentationOnly = false);
   void setOperation(const QString &state);
   void watchOperation(const QString &objectPath, quint64 ticket, quint64 epoch);
@@ -154,6 +155,8 @@ private:
   QString m_pendingProvider, m_pendingLocal;
   bool m_connected = false, m_loaded = false, m_error = false,
        m_unreachable = false, m_refreshing = false, m_dirty = false;
+  // A complete catalogue is on screen; connection flags alone do not say so.
+  bool m_complete = false;
   quint64 m_epoch = 0, m_commandTicket = 0;
   QString m_descriptionEntryId, m_descriptionText, m_descriptionGeneration;
   quint64 m_descriptionRevision = 0, m_descriptionTicket = 0;

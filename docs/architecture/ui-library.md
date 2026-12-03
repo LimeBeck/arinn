@@ -42,7 +42,9 @@ revision starts at 1. If every ready library provider fails before a complete
 catalogue was shown, the state is `error`; after that, a failed refresh keeps
 the shown catalogue and its state, and the next signal or the fallback timer
 retries (ADR-0147). Rows of a provider that left the list or restarted with a
-new generation are not kept, because their IDs no longer identify its content. A library provider that is not `ready` makes the state `unavailable`.
+new generation are not kept, because their IDs no longer identify its content;
+when no items, collections or folders remain, the state is `error`. A
+successful status read alone does not count as a shown catalogue. A library provider that is not `ready` makes the state `unavailable`.
 No library provider is `empty`. The daemon disappearing is `unavailable`.
 
 An unavailable backend is still read. Entries with `available` false stay in

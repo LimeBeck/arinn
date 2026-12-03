@@ -238,6 +238,7 @@ public:
   QList<ItemWire> page1;
   QList<ItemWire> page2;
   QHash<QString, QList<ItemWire>> extraPages;
+  QHash<QString, QList<CollectionWire>> extraCollections;
   QHash<QString, QList<AdditionWire>> extraAdditions;
   QList<AdditionWire> additions;
   QList<FolderWire> folders;
@@ -349,7 +350,8 @@ public:
            << (token.isEmpty() ? page1Revision : page2Revision);
       body.beginArray(QMetaType::fromType<CollectionWire>());
       if (token.isEmpty()) {
-        for (const auto &row : collections)
+        for (const auto &row :
+             extraCollections.value(message.path(), collections))
           body << row;
       }
       body.endArray();
@@ -1064,6 +1066,62 @@ private slots:
     QTest::qWait(100);
     QCOMPARE(catalog.libraryState(), QStringLiteral("error"));
     QVERIFY(catalog.tabs().size() < tabs);
+  }
+  // Owner review of #921: connection flags set by a failed and then a
+  // successful status read do not make an empty model a shown catalogue.
+  void aFailedFirstReadAfterARefusedStatusIsAnError() {
+    LibraryDaemon daemon;
+    daemon.collections = {{QStringLiteral("films"), QStringLiteral("Films"),
+                           QStringLiteral("film")}};
+    daemon.page1 = {film(QStringLiteral("one"), QStringLiteral("One"))};
+    daemon.features.clear();
+    daemon.rejectStatus = true;
+    QVERIFY(registerBus(daemon));
+    LibraryCatalog catalog;
+    QTRY_COMPARE(catalog.libraryState(), QStringLiteral("unavailable"));
+    daemon.rejectStatus = false;
+    daemon.rejectLibrary = true;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      const auto reads = daemon.libraryReads;
+      catalog.refresh();
+      QTRY_VERIFY(daemon.libraryReads > reads);
+      QTest::qWait(100);
+      QCOMPARE(catalog.libraryState(), QStringLiteral("error"));
+    }
+  }
+  // Owner review of #921: folders of a kept provider are content, so they
+  // survive when the only provider with items and collections leaves.
+  void aKeptFolderOnlyProviderSurvivesTheLossOfAnother() {
+    LibraryDaemon daemon;
+    daemon.features = {QStringLiteral("LibraryHierarchy1")};
+    daemon.collections = {{QStringLiteral("films"), QStringLiteral("Films"),
+                           QStringLiteral("film")}};
+    daemon.page1 = {film(QStringLiteral("one"), QStringLiteral("One"))};
+    daemon.folders = {{QStringLiteral("r"), QString(), QStringLiteral("Media"), true}};
+    ProviderWire folders;
+    folders.id = QStringLiteral("folders");
+    folders.path =
+        QDBusObjectPath(QStringLiteral("/org/arinn/Daemon1/providers/p_folders"));
+    daemon.providers.append(folders);
+    daemon.extraPages.insert(folders.path.path(), {});
+    daemon.extraCollections.insert(folders.path.path(), {});
+    QVERIFY(registerBus(daemon));
+    LibraryCatalog catalog;
+    QTRY_COMPARE(catalog.libraryState(), QStringLiteral("ready"));
+    QCOMPARE(catalog.entries().size(), 1);
+    QCOMPARE(catalog.folderEntries().size(), 2);
+    daemon.providers.removeFirst();
+    daemon.rejectLibrary = true;
+    const auto reads = daemon.libraryReads;
+    catalog.refresh();
+    QTRY_VERIFY(daemon.libraryReads > reads);
+    QTest::qWait(100);
+    QCOMPARE(catalog.libraryState(), QStringLiteral("ready"));
+    QVERIFY(catalog.entries().isEmpty());
+    QCOMPARE(catalog.folderEntries().size(), 1);
+    QCOMPARE(
+        catalog.folderEntries().at(0).toMap().value(QStringLiteral("title")),
+        QVariant(QStringLiteral("Media")));
   }
   void failedRefreshKeepsTheShownCatalogue() {
     LibraryDaemon daemon;

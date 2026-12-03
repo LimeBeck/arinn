@@ -135,6 +135,7 @@ LibraryCatalog::LibraryCatalog(QObject *parent) : QObject(parent) {
     m_hierarchies.clear();
             m_collections.clear();
             m_shownGenerations.clear();
+            m_complete = false;
             setOperation(QString());
             publish();
             refresh();
@@ -503,7 +504,7 @@ void LibraryCatalog::refresh() {
               m_refreshing = false;
               // A shown catalogue survives a failed status read; losing the
               // daemon itself is the owner watcher's to report (ADR-0147).
-              if (m_loaded && m_connected && !m_error && !m_unreachable) {
+              if (m_complete) {
                 if (m_dirty)
                   refresh();
                 return;
@@ -516,6 +517,7 @@ void LibraryCatalog::refresh() {
     m_hierarchies.clear();
               m_collections.clear();
               m_shownGenerations.clear();
+              m_complete = false;
               publish();
               if (m_dirty)
                 refresh();
@@ -1125,6 +1127,14 @@ bool LibraryCatalog::dropReplacedProviders(const QVariantList &providers) {
   });
   return !replaced.isEmpty();
 }
+bool LibraryCatalog::hasContent() const {
+  if (!m_items.isEmpty() || !m_collections.isEmpty())
+    return true;
+  for (const auto &value : m_hierarchies)
+    if (!value.toMap().value(QStringLiteral("folders")).toList().isEmpty())
+      return true;
+  return false;
+}
 void LibraryCatalog::finishCatalog(const std::shared_ptr<Catalog> &catalog,
                                    bool success) {
   m_refreshing = false;
@@ -1134,7 +1144,7 @@ void LibraryCatalog::finishCatalog(const std::shared_ptr<Catalog> &catalog,
   }
   // A failed refresh keeps a complete catalogue that is already shown; the
   // next signal or the fallback timer retries (ADR-0147, SY-07).
-  const auto shown = m_loaded && m_connected && !m_error && !m_unreachable;
+  const auto shown = m_complete;
   m_loaded = true;
   m_connected = true;
   const auto everyProviderFailed =
@@ -1144,13 +1154,14 @@ void LibraryCatalog::finishCatalog(const std::shared_ptr<Catalog> &catalog,
     const auto dropped =
         shown && catalog->providersComplete &&
         dropReplacedProviders(catalog->providers);
-    if (!shown || (dropped && m_items.isEmpty() && m_collections.isEmpty())) {
+    if (!shown || (dropped && !hasContent())) {
       m_error = true;
       m_unreachable = false;
       m_items.clear();
       m_hierarchies.clear();
       m_collections.clear();
       m_shownGenerations.clear();
+      m_complete = false;
     }
   } else if (catalog->providers.isEmpty() && catalog->sawLibrary) {
     m_error = false;
@@ -1159,6 +1170,7 @@ void LibraryCatalog::finishCatalog(const std::shared_ptr<Catalog> &catalog,
     m_hierarchies.clear();
     m_collections.clear();
     m_shownGenerations.clear();
+    m_complete = false;
   } else {
     m_error = false;
     m_unreachable = false;
@@ -1166,6 +1178,7 @@ void LibraryCatalog::finishCatalog(const std::shared_ptr<Catalog> &catalog,
     m_collections = catalog->collections;
     m_hierarchies = catalog->hierarchies;
     m_shownGenerations = generations(catalog->providers);
+    m_complete = true;
   }
   publish();
   if (!m_pendingLocal.isEmpty()) {

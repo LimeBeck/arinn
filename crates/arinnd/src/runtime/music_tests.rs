@@ -34,6 +34,7 @@ struct Script {
     actions: Vec<String>,
     delay: Option<(String, Duration)>,
     fail: Option<(String, ErrorCode)>,
+    fail_state: bool,
     receipts: std::collections::HashMap<(String, String), String>,
 }
 #[derive(Clone, Default)]
@@ -65,8 +66,12 @@ impl Fake {
 }
 #[zbus::interface(name = "org.arinn.MusicProvider1")]
 impl Fake {
-    async fn get_state(&self, _generation: &str) -> zbus::fdo::Result<String> {
-        Ok(music::encode(&self.0.lock().unwrap().state).unwrap())
+    async fn get_state(&self, _generation: &str) -> production::Result<String> {
+        let script = self.0.lock().unwrap();
+        if script.fail_state {
+            return Err(ErrorCode::Unavailable.into());
+        }
+        Ok(music::encode(&script.state).unwrap())
     }
     async fn get_page(
         &self,
@@ -532,4 +537,65 @@ async fn the_daemon_music_exports_match_the_published_xml() {
         assert_eq!(live, published, "{interface}");
         assert!(!published.is_empty());
     }
+}
+
+/// A failed music poll and the recovery after it change what `Providers`
+/// reports, so both are announced with `ProvidersChanged` (ADR-0147, SY-04).
+/// Before the fix a failure was stored silently and recovery never set
+/// `recovered_at`.
+#[tokio::test]
+async fn music_poll_failure_and_recovery_are_announced() {
+    let a = Fake::playing("session");
+    let f = Fixture::new(a.clone(), Fake::default()).await;
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface("org.arinn.Daemon1")
+        .unwrap()
+        .member("ProvidersChanged")
+        .unwrap()
+        .build();
+    let mut announcements = zbus::MessageStream::for_match_rule(rule, &f.client, None)
+        .await
+        .unwrap();
+    let owner = f._providers[0].unique_name().unwrap().to_string();
+    let watcher = {
+        let core = f.core.clone();
+        let generation = f.generation.clone();
+        tokio::spawn(async move { core.watch_music("a".into(), owner, generation).await })
+    };
+    let info = |core: Core| async move { core.state.lock().await.providers["a"].info.clone() };
+    let wait = |check: fn(&ProviderInfo) -> bool| {
+        let core = f.core.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while !check(&info(core.clone()).await) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("provider state did not change");
+        }
+    };
+    // Let the first poll settle; it changes nothing the fixture did not
+    // already store, then drop anything queued before the failure.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    while let Ok(Some(_)) =
+        tokio::time::timeout(Duration::from_millis(300), announcements.next()).await
+    {}
+    a.0.lock().unwrap().fail_state = true;
+    wait(|i| !i.last_error.is_empty()).await;
+    tokio::time::timeout(Duration::from_secs(30), announcements.next())
+        .await
+        .expect("a failed poll must be announced")
+        .unwrap()
+        .unwrap();
+    a.0.lock().unwrap().fail_state = false;
+    wait(|i| i.recovered_at > 0).await;
+    tokio::time::timeout(Duration::from_secs(30), announcements.next())
+        .await
+        .expect("recovery must be announced")
+        .unwrap()
+        .unwrap();
+    watcher.abort();
+    let _ = watcher.await;
 }

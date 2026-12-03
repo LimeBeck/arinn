@@ -24,7 +24,23 @@ struct State {
     seen: Option<Instant>,
     /// Unique bus name of the adapter connection that last polled.
     adapter: String,
+    /// The last status content returned and its revision (ADR-0147).
+    published: Option<StatusContent>,
+    revision: u64,
 }
+/// Every `Status` field except the revision it is published under.
+type StatusContent = (
+    String,
+    bool,
+    bool,
+    String,
+    String,
+    String,
+    bool,
+    bool,
+    String,
+    String,
+);
 #[derive(Clone)]
 pub struct Platform {
     state: Arc<Mutex<State>>,
@@ -48,9 +64,14 @@ impl Default for Platform {
     }
 }
 impl Platform {
+    /// The revision moves when a read sees content that differs from the
+    /// previous read: some fields (focus reports, adapter liveness, provider
+    /// availability) change without a commit here, so the read is the one
+    /// place every change is observed. It starts at 1 and never decreases
+    /// within an epoch (ADR-0147, SY-05).
     pub async fn status(&self, epoch: &str, available: bool) -> Status {
-        let s = self.state.lock().await;
-        Status {
+        let mut s = self.state.lock().await;
+        let mut status = Status {
             epoch: epoch.into(),
             provider_available: available,
             generation: epoch.into(),
@@ -65,7 +86,25 @@ impl Platform {
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(30)),
             home_output: s.home_output.clone(),
             active_output: s.active_output.clone(),
+        };
+        let content = (
+            status.epoch.clone(),
+            status.provider_available,
+            status.home_visible,
+            status.return_window.clone(),
+            status.active_window.clone(),
+            status.active_class.clone(),
+            status.active_fullscreen,
+            status.platform_connected,
+            status.home_output.clone(),
+            status.active_output.clone(),
+        );
+        if s.published.as_ref() != Some(&content) {
+            s.revision += 1;
+            s.published = Some(content);
         }
+        status.revision = s.revision;
+        status
     }
     pub(crate) async fn authorize(c: &Connection, h: &Header<'_>) -> production::Result<()> {
         let dbus = zbus::fdo::DBusProxy::new(c)
@@ -259,6 +298,27 @@ fn selected_service(value: Option<&str>) -> Option<&'static str> {
         Some("ewmh") => Some("org.arinn.X11"),
         // Invalid configuration fails closed instead of trusting KWin implicitly.
         _ => None,
+    }
+}
+#[cfg(test)]
+mod status_tests {
+    use super::Platform;
+
+    #[tokio::test]
+    async fn status_revision_moves_only_with_content() {
+        let platform = Platform::default();
+        let first = platform.status("epoch", true).await;
+        assert_eq!(first.revision, 1);
+        assert_eq!(platform.status("epoch", true).await.revision, 1);
+        platform.commit_home(true, "window", "output").await;
+        let home = platform.status("epoch", true).await;
+        assert_eq!((home.revision, home.home_visible), (2, true));
+        // Committing the same Home state again is not a change.
+        platform.commit_home(true, "window", "output").await;
+        assert_eq!(platform.status("epoch", true).await.revision, 2);
+        // Availability is passed in by the caller and still counts.
+        assert_eq!(platform.status("epoch", false).await.revision, 3);
+        assert_eq!(platform.status("epoch", false).await.revision, 3);
     }
 }
 #[cfg(test)]

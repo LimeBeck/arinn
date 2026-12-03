@@ -17,6 +17,7 @@
 | [Media MVP](architecture/media-mvp.md) | Local library, mpv, OSD, resume ownership |
 | [Transmission MVP](architecture/transmission-mvp.md) | Transmission adapter, polling, import into the library |
 | [Session lifecycle](architecture/session-lifecycle.md) | Lock, sleep and session shutdown |
+| [State synchronization](architecture/state-synchronization.md) | One synchronization model on every boundary ([ADR-0147](adr/0147-one-state-synchronization-model-on-every-boundary.md)), audit and migration plan |
 | [Plugin API](plugin-api/README.md) | Production XML, SDK semantics, [media and download extensions](plugin-api/mvp-extensions.md) |
 
 ## Phase 1 progress

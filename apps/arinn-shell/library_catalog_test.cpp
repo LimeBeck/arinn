@@ -238,6 +238,7 @@ public:
   QList<ItemWire> page1;
   QList<ItemWire> page2;
   QHash<QString, QList<ItemWire>> extraPages;
+  QHash<QString, QList<CollectionWire>> extraCollections;
   QHash<QString, QList<AdditionWire>> extraAdditions;
   QList<AdditionWire> additions;
   QList<FolderWire> folders;
@@ -260,6 +261,8 @@ public:
   qulonglong page2Revision = 1;
   bool loopSecond = false;
   bool rejectLibrary = false;
+  bool rejectStatus = false;
+  int statusReads = 0;
   QStringList features{QStringLiteral("LibraryResume1")};
   QList<ResumeWire> resumes;
   bool rejectResume = false;
@@ -282,6 +285,12 @@ public:
     const auto libraryPath =
         QStringLiteral("/org/arinn/Daemon1/providers/p_library");
     if (message.member() == QLatin1String("Status")) {
+      ++statusReads;
+      if (rejectStatus) {
+        bus.send(message.createErrorReply(QStringLiteral("org.arinn.Error1.Unavailable"),
+                                          QStringLiteral("fixture")));
+        return true;
+      }
       body.beginStructure();
       body << QStringLiteral("epoch") << true << QStringLiteral("generation")
            << qulonglong(1) << true << QString() << QString() << QString()
@@ -341,7 +350,8 @@ public:
            << (token.isEmpty() ? page1Revision : page2Revision);
       body.beginArray(QMetaType::fromType<CollectionWire>());
       if (token.isEmpty()) {
-        for (const auto &row : collections)
+        for (const auto &row :
+             extraCollections.value(message.path(), collections))
           body << row;
       }
       body.endArray();
@@ -1012,6 +1022,148 @@ private slots:
     QCOMPARE(kept.entries().at(0).toMap().value(QStringLiteral("progress")).toDouble(),
              0);
     QVERIFY(resumes.resumeReads >= 1);
+  }
+  // ADR-0147, SY-07: a refresh that fails after a complete catalogue was
+  // shown keeps that catalogue instead of replacing the grid with an error.
+  // Codex review of #921: a provider generation is an identity boundary, so
+  // rows of a restarted provider are not kept through a failed first read.
+  void aFailedReadAfterAProviderRestartDropsItsRows() {
+    LibraryDaemon daemon;
+    daemon.collections = {{QStringLiteral("films"), QStringLiteral("Films"),
+                           QStringLiteral("film")}};
+    daemon.page1 = {film(QStringLiteral("one"), QStringLiteral("One"))};
+    daemon.page2 = {film(QStringLiteral("two"), QStringLiteral("Two"))};
+    daemon.features.clear();
+    QVERIFY(registerBus(daemon));
+    LibraryCatalog catalog;
+    QTRY_COMPARE(catalog.libraryState(), QStringLiteral("ready"));
+    QCOMPARE(catalog.entries().size(), 2);
+    daemon.providers[0].generation = QStringLiteral("g-library-restarted");
+    daemon.rejectLibrary = true;
+    const auto reads = daemon.libraryReads;
+    catalog.refresh();
+    QTRY_VERIFY(daemon.libraryReads > reads);
+    QTest::qWait(100);
+    QVERIFY(catalog.entries().isEmpty());
+    QCOMPARE(catalog.libraryState(), QStringLiteral("error"));
+  }
+  // Codex review of #921: a provider with collections and no items showed
+  // no generation in its rows, so its stale tabs were kept.
+  void aFailedReadAfterACollectionOnlyProviderRestartDropsItsTabs() {
+    LibraryDaemon daemon;
+    daemon.collections = {{QStringLiteral("films"), QStringLiteral("Films"),
+                           QStringLiteral("film")}};
+    daemon.features.clear();
+    QVERIFY(registerBus(daemon));
+    LibraryCatalog catalog;
+    QTRY_COMPARE(catalog.libraryState(), QStringLiteral("empty"));
+    const auto tabs = catalog.tabs().size();
+    daemon.providers[0].generation = QStringLiteral("g-library-restarted");
+    daemon.rejectLibrary = true;
+    const auto reads = daemon.libraryReads;
+    catalog.refresh();
+    QTRY_VERIFY(daemon.libraryReads > reads);
+    QTest::qWait(100);
+    QCOMPARE(catalog.libraryState(), QStringLiteral("error"));
+    QVERIFY(catalog.tabs().size() < tabs);
+  }
+  // Owner review of #921: connection flags set by a failed and then a
+  // successful status read do not make an empty model a shown catalogue.
+  void aFailedFirstReadAfterARefusedStatusIsAnError() {
+    LibraryDaemon daemon;
+    daemon.collections = {{QStringLiteral("films"), QStringLiteral("Films"),
+                           QStringLiteral("film")}};
+    daemon.page1 = {film(QStringLiteral("one"), QStringLiteral("One"))};
+    daemon.features.clear();
+    daemon.rejectStatus = true;
+    QVERIFY(registerBus(daemon));
+    LibraryCatalog catalog;
+    QTRY_COMPARE(catalog.libraryState(), QStringLiteral("unavailable"));
+    daemon.rejectStatus = false;
+    daemon.rejectLibrary = true;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      const auto reads = daemon.libraryReads;
+      catalog.refresh();
+      QTRY_VERIFY(daemon.libraryReads > reads);
+      QTest::qWait(100);
+      QCOMPARE(catalog.libraryState(), QStringLiteral("error"));
+    }
+  }
+  // Owner review of #921: folders of a kept provider are content, so they
+  // survive when the only provider with items and collections leaves.
+  void aKeptFolderOnlyProviderSurvivesTheLossOfAnother() {
+    LibraryDaemon daemon;
+    daemon.features = {QStringLiteral("LibraryHierarchy1")};
+    daemon.collections = {{QStringLiteral("films"), QStringLiteral("Films"),
+                           QStringLiteral("film")}};
+    daemon.page1 = {film(QStringLiteral("one"), QStringLiteral("One"))};
+    daemon.folders = {{QStringLiteral("r"), QString(), QStringLiteral("Media"), true}};
+    ProviderWire folders;
+    folders.id = QStringLiteral("folders");
+    folders.path =
+        QDBusObjectPath(QStringLiteral("/org/arinn/Daemon1/providers/p_folders"));
+    daemon.providers.append(folders);
+    daemon.extraPages.insert(folders.path.path(), {});
+    daemon.extraCollections.insert(folders.path.path(), {});
+    QVERIFY(registerBus(daemon));
+    LibraryCatalog catalog;
+    QTRY_COMPARE(catalog.libraryState(), QStringLiteral("ready"));
+    QCOMPARE(catalog.entries().size(), 1);
+    QCOMPARE(catalog.folderEntries().size(), 2);
+    daemon.providers.removeFirst();
+    daemon.rejectLibrary = true;
+    const auto reads = daemon.libraryReads;
+    catalog.refresh();
+    QTRY_VERIFY(daemon.libraryReads > reads);
+    QTest::qWait(100);
+    QCOMPARE(catalog.libraryState(), QStringLiteral("ready"));
+    QVERIFY(catalog.entries().isEmpty());
+    QCOMPARE(catalog.folderEntries().size(), 1);
+    QCOMPARE(
+        catalog.folderEntries().at(0).toMap().value(QStringLiteral("title")),
+        QVariant(QStringLiteral("Media")));
+  }
+  void failedRefreshKeepsTheShownCatalogue() {
+    LibraryDaemon daemon;
+    daemon.collections = {{QStringLiteral("films"), QStringLiteral("Films"),
+                           QStringLiteral("film")}};
+    daemon.page1 = {film(QStringLiteral("one"), QStringLiteral("One"))};
+    daemon.page2 = {film(QStringLiteral("two"), QStringLiteral("Two"))};
+    daemon.features.clear();
+    QVERIFY(registerBus(daemon));
+    LibraryCatalog catalog;
+    QTRY_COMPARE(catalog.libraryState(), QStringLiteral("ready"));
+    QCOMPARE(catalog.entries().size(), 2);
+    daemon.rejectLibrary = true;
+    const auto reads = daemon.libraryReads;
+    catalog.refresh();
+    QTRY_VERIFY(daemon.libraryReads > reads);
+    QTest::qWait(100);
+    QCOMPARE(catalog.libraryState(), QStringLiteral("ready"));
+    QCOMPARE(catalog.entries().size(), 2);
+    // A torn read is a failure too.
+    daemon.rejectLibrary = false;
+    daemon.page2Revision = 2;
+    catalog.refresh();
+    QTest::qWait(100);
+    QCOMPARE(catalog.libraryState(), QStringLiteral("ready"));
+    QCOMPARE(catalog.entries().size(), 2);
+    // So is a refused status read at the start of a refresh, while the daemon
+    // keeps its bus name (Codex review of #919).
+    daemon.page2Revision = 1;
+    daemon.rejectStatus = true;
+    const auto statuses = daemon.statusReads;
+    catalog.refresh();
+    QTRY_VERIFY(daemon.statusReads > statuses);
+    QTest::qWait(100);
+    QCOMPARE(catalog.libraryState(), QStringLiteral("ready"));
+    QCOMPARE(catalog.entries().size(), 2);
+    daemon.rejectStatus = false;
+    // The next successful read replaces it.
+    daemon.page2.clear();
+    catalog.refresh();
+    QTRY_COMPARE(catalog.entries().size(), 1);
+    QCOMPARE(catalog.libraryState(), QStringLiteral("ready"));
   }
   void emptyUnavailableAndUnready() {
     {

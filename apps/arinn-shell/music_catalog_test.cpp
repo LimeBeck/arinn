@@ -7,6 +7,7 @@
 #include "asset_images.h"
 #include "music_catalog.h"
 #include "music_room.h"
+#include <QElapsedTimer>
 #include <QFile>
 #include <QQmlComponent>
 #include <QQmlContext>
@@ -14,6 +15,7 @@
 #include <QQmlPropertyMap>
 #include <QRegularExpression>
 #include <QXmlStreamReader>
+#include <algorithm>
 #include <memory>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -49,6 +51,7 @@ public:
   QHash<QString, QJsonObject> states;
   QHash<QString, QString> stateErrors;
   QHash<QString, int> pageReads;
+  QHash<QString, int> stateReads;
   // Entries per "provider/facet"; a facet without its own uses one track.
   QHash<QString, QJsonArray> pages;
   // With a page size, those entries come in pages with tokens "p<n>"; the
@@ -64,6 +67,18 @@ public:
   QString pageError;
   QSet<QString> registryMethods;
   QString active = QStringLiteral("null");
+  // Delayed answers keep a session read or a command in flight; the start
+  // time of each session read, in milliseconds of `clock`.
+  int activeDelay = 0, commandDelay = 0;
+  QElapsedTimer clock;
+  QList<qint64> activeCalls;
+  static void answer(const QDBusConnection &bus, const QDBusMessage &reply, int delay) {
+    if (delay <= 0) {
+      bus.send(reply);
+      return;
+    }
+    QTimer::singleShot(delay, [bus, reply] { bus.send(reply); });
+  }
   QString introspect(const QString &) const override { return {}; }
   bool handleMessage(const QDBusMessage &message, const QDBusConnection &bus) override {
     const auto member = message.member();
@@ -85,7 +100,8 @@ public:
       return true;
     }
     if (member == QLatin1String("GetActive")) {
-      bus.send(message.createReply(active));
+      activeCalls.append(clock.elapsed());
+      answer(bus, message.createReply(active), activeDelay);
       return true;
     }
     const auto id = message.path().section(QStringLiteral("p_"), 1);
@@ -93,9 +109,10 @@ public:
       const auto command=QJsonDocument::fromJson(message.arguments().at(1).toString().toUtf8()).object();
       commands.append(command.value("action").toString());
       if(!commandError.isEmpty()) {bus.send(message.createErrorReply("org.arinn.Error1."+commandError,commandError));return true;}
-      bus.send(message.createReply(QString::fromUtf8(QJsonDocument(states.value(id)).toJson(QJsonDocument::Compact))));return true;
+      answer(bus, message.createReply(QString::fromUtf8(QJsonDocument(states.value(id)).toJson(QJsonDocument::Compact))), commandDelay);return true;
     }
     if (member == QLatin1String("GetState")) {
+      ++stateReads[id];
       if (stateErrors.contains(id)) {
         const auto code = stateErrors.value(id);
         bus.send(message.createErrorReply(QStringLiteral("org.arinn.Error1.") + code, code));
@@ -162,6 +179,34 @@ public:
     return false;
   }
 };
+// A call to a name owned by the same connection is answered in place, so a
+// delayed answer needs the daemon on a connection of its own for a while.
+class DaemonElsewhere {
+public:
+  explicit DaemonElsewhere(MusicDaemon &daemon)
+      : m_bus(QDBusConnection::connectToBus(QDBusConnection::SessionBus,
+                                            QStringLiteral("music-daemon-elsewhere"))) {
+    QDBusConnection::sessionBus().unregisterObject(QStringLiteral("/org/arinn"));
+    QDBusConnection::sessionBus().unregisterService(QStringLiteral("org.arinn.Daemon1"));
+    m_ok = m_bus.registerVirtualObject(QStringLiteral("/org/arinn"), &daemon,
+                                       QDBusConnection::SubPath) &&
+           m_bus.registerService(QStringLiteral("org.arinn.Daemon1"));
+    m_daemon = &daemon;
+  }
+  ~DaemonElsewhere() {
+    m_bus.unregisterService(QStringLiteral("org.arinn.Daemon1"));
+    m_bus.unregisterObject(QStringLiteral("/org/arinn"));
+    QDBusConnection::disconnectFromBus(QStringLiteral("music-daemon-elsewhere"));
+    auto bus = QDBusConnection::sessionBus();
+    bus.registerVirtualObject(QStringLiteral("/org/arinn"), m_daemon, QDBusConnection::SubPath);
+    bus.registerService(QStringLiteral("org.arinn.Daemon1"));
+  }
+  bool ok() const { return m_ok; }
+private:
+  QDBusConnection m_bus;
+  MusicDaemon *m_daemon = nullptr;
+  bool m_ok = false;
+};
 QJsonObject state(const QJsonArray &facets, const QString &account = QStringLiteral("local")) {
   return QJsonObject{{"revision", 1},     {"catalogue_revision", 1},
                      {"backend", "available"}, {"account", account},
@@ -202,6 +247,7 @@ private slots:
     daemon.states.clear();
     daemon.stateErrors.clear();
     daemon.pageReads.clear();
+    daemon.stateReads.clear();
     daemon.pages.clear();
     daemon.pageSize = 0;
     daemon.conflicts = 0;
@@ -209,6 +255,9 @@ private slots:
     daemon.stuckToken.clear();
     daemon.commands.clear();
     daemon.active = QStringLiteral("null");
+    daemon.activeDelay = daemon.commandDelay = 0;
+    daemon.activeCalls.clear();
+    daemon.clock.start();
   }
   // #800, ADR-0142 MH-9: personal entries first, providers in Sources
   // order; dated ordinary entries newest first; undated ones alternate.
@@ -863,6 +912,91 @@ private slots:
     QTRY_COMPARE_WITH_TIMEOUT(catalog.sourceId(), QStringLiteral("first"), 3000);
     QVERIFY(resets.count() >= 1);
     QTRY_COMPARE(catalog.state().value("account").toString(), QStringLiteral("local"));
+  }
+  // ADR-0147, SY-08: a command still settling for the source chosen before
+  // held the state read of the newly chosen source back until it ended.
+  void aChosenSourceIsReadWhileACommandForTheLastOneSettles() {
+    daemon.providers = {{"first", "First music", "g1"}, {"second", "Second music", "g1"}};
+    auto first = state({}, "first-account");
+    first["actions"] = QJsonArray{"radio"};
+    daemon.states.insert("first", first);
+    daemon.states.insert("second", state({}, "second-account"));
+    DaemonElsewhere elsewhere(daemon);
+    QVERIFY(elsewhere.ok());
+    MusicCatalog catalog;
+    QTRY_COMPARE(catalog.state().value("account").toString(), QStringLiteral("first-account"));
+    daemon.commandDelay = 4000;
+    catalog.command(QStringLiteral("radio"), QStringLiteral("station:fixture"));
+    QTRY_VERIFY(catalog.transportBusy());
+    catalog.choose(QStringLiteral("second"));
+    QTRY_COMPARE_WITH_TIMEOUT(catalog.state().value("account").toString(),
+                              QStringLiteral("second-account"), 2000);
+    QVERIFY(catalog.transportBusy());
+    // Back on the source the command writes to, its state is not read until
+    // the command settles (Codex review of #920).
+    catalog.choose(QStringLiteral("first"));
+    const auto reads = daemon.stateReads.value("first");
+    QTest::qWait(1500);
+    QVERIFY(catalog.transportBusy());
+    QCOMPARE(daemon.stateReads.value("first"), reads);
+    QTRY_VERIFY_WITH_TIMEOUT(!catalog.transportBusy(), 5000);
+    QTRY_COMPARE(catalog.state().value("account").toString(), QStringLiteral("first-account"));
+  }
+  // Codex review of #920: a transport command for the active source held back
+  // the state read of another source shown in the room.
+  void aTransportCommandForTheActiveSourceLeavesTheShownOneReadable() {
+    daemon.providers = {{"first", "First music", "g1"}, {"second", "Second music", "g1"}};
+    auto playing = state({}, "first-account");
+    playing["actions"] = QJsonArray{"pause"};
+    playing["session"] = "s1";
+    daemon.states.insert("first", playing);
+    daemon.states.insert("second", state({}, "second-account"));
+    daemon.active = QString::fromUtf8(
+        QJsonDocument(QJsonObject{{"provider_id", "first"}, {"generation", "g1"}, {"state", playing}})
+            .toJson(QJsonDocument::Compact));
+    DaemonElsewhere elsewhere(daemon);
+    QVERIFY(elsewhere.ok());
+    MusicCatalog catalog;
+    QTRY_COMPARE(catalog.sources().size(), 2);
+    QTRY_VERIFY(catalog.activeReads() > 0);
+    catalog.choose(QStringLiteral("second"));
+    QTRY_COMPARE(catalog.state().value("account").toString(), QStringLiteral("second-account"));
+    daemon.states.insert("second", state({}, "second-updated"));
+    daemon.commandDelay = 4000;
+    catalog.transport(QStringLiteral("pause"));
+    QVERIFY(catalog.transportBusy());
+    catalog.refresh();
+    QTRY_COMPARE_WITH_TIMEOUT(catalog.state().value("account").toString(),
+                              QStringLiteral("second-updated"), 2000);
+    QVERIFY(catalog.transportBusy());
+    QTRY_VERIFY_WITH_TIMEOUT(!catalog.transportBusy(), 5000);
+  }
+  // ADR-0147, SY-09: a session read asked after a command while another read
+  // was in flight was dropped, so the session after the command was read only
+  // on a later timer tick.
+  void aSessionReadAskedDuringAnotherRunsAfterIt() {
+    daemon.providers = {{"local", "Fixture music", "g1"}};
+    auto initial = state({}, "connected");
+    initial["actions"] = QJsonArray{"radio"};
+    daemon.states.insert("local", initial);
+    DaemonElsewhere elsewhere(daemon);
+    QVERIFY(elsewhere.ok());
+    MusicCatalog catalog;
+    QTRY_COMPARE(catalog.state().value("account").toString(), QStringLiteral("connected"));
+    QTest::qWait(1200);
+    // The next read comes from the one-second timer and stays in flight past
+    // the following tick, which it therefore absorbs.
+    daemon.activeDelay = 1300;
+    const auto before = daemon.activeCalls.size();
+    QTRY_VERIFY_WITH_TIMEOUT(daemon.activeCalls.size() > before, 1500);
+    const auto started = daemon.activeCalls.last();
+    catalog.command(QStringLiteral("radio"), QStringLiteral("station:fixture"));
+    QTRY_COMPARE(daemon.commands.size(), 1);
+    QTest::qWait(1900);
+    const auto rereadSoon = std::any_of(
+        daemon.activeCalls.cbegin(), daemon.activeCalls.cend(),
+        [started](qint64 at) { return at > started + 1250 && at < started + 1800; });
+    QVERIFY2(rereadSoon, "the read asked after the command did not follow the one in flight");
   }
   void freshStationCanStartBeforeAnyTrackIsPlaying() {
     daemon.providers={{"local","Fixture station source","g1"}};

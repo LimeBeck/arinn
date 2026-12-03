@@ -4,7 +4,7 @@
 - **Date:** 2026-10-31
 - **Deciders:** Codex, delegated technical decision under ADR-0037; owner-directed [#605](https://github.com/LimeBeck/arinn/issues/605)
 - **Amends / Supersedes:** amends [ADR-0058](0058-media-routing.md) (snapshot refresh)
-- **Amended by / Superseded by:** —
+- **Amended by / Superseded by:** [ADR-0147](0147-one-state-synchronization-model-on-every-boundary.md) (backend-only changes are signalled)
 - **Specification:** §6.5, §9.7, §11; G-5.4
 
 ## Context

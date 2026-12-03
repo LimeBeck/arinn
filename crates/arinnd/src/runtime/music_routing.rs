@@ -311,12 +311,10 @@ impl Core {
             if p.owner != owner || p.info.generation != generation {
                 return;
             }
-            let changed = match result {
-                Ok(snapshot) if snapshot.revision < p.info.revision => false,
+            let before = observed(&p.info);
+            match result {
+                Ok(snapshot) if snapshot.revision < p.info.revision => {}
                 Ok(snapshot) => {
-                    let changed = p.info.revision != snapshot.revision
-                        || p.info.backend_state != snapshot.backend
-                        || p.info.runtime_state != "ready";
                     p.info.revision = snapshot.revision;
                     p.info.backend_state = snapshot.backend.clone();
                     self.music.cache(&id, &generation, &owner, snapshot).await;
@@ -326,13 +324,13 @@ impl Core {
                         vec![]
                     };
                     p.info.runtime_state = "ready".into();
-                    changed
+                    if !p.info.last_error.is_empty() && p.info.recovered_at == 0 {
+                        p.info.recovered_at = now();
+                    }
                 }
-                Err(error) => {
-                    failed(&mut p.info, error);
-                    false
-                }
-            };
+                Err(error) => failed(&mut p.info, error),
+            }
+            let changed = observed(&p.info) != before;
             drop(state);
             if changed {
                 self.changed().await;

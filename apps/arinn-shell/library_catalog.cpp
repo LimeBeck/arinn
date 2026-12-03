@@ -93,6 +93,8 @@ struct LibraryCatalog::Catalog {
   quint64 epoch = 0;
   QString snapshot;
   bool sawLibrary = false;
+  // The provider list was read to its end.
+  bool providersComplete = false;
   QVariantList providers;
   QList<CollectionRow> collections;
   QList<ItemRow> items;
@@ -132,6 +134,8 @@ LibraryCatalog::LibraryCatalog(QObject *parent) : QObject(parent) {
             m_items.clear();
     m_hierarchies.clear();
             m_collections.clear();
+            m_shownGenerations.clear();
+            m_complete = false;
             setOperation(QString());
             publish();
             refresh();
@@ -498,6 +502,13 @@ void LibraryCatalog::refresh() {
                 reply.arguments().isEmpty() ||
                 reply.signature() != "(sbstbsssbbss)") {
               m_refreshing = false;
+              // A shown catalogue survives a failed status read; losing the
+              // daemon itself is the owner watcher's to report (ADR-0147).
+              if (m_complete) {
+                if (m_dirty)
+                  refresh();
+                return;
+              }
               m_connected = false;
               m_loaded = true;
               m_error = false;
@@ -505,6 +516,8 @@ void LibraryCatalog::refresh() {
               m_items.clear();
     m_hierarchies.clear();
               m_collections.clear();
+              m_shownGenerations.clear();
+              m_complete = false;
               publish();
               if (m_dirty)
                 refresh();
@@ -579,6 +592,7 @@ void LibraryCatalog::readProviders(const std::shared_ptr<Catalog> &catalog,
         else if (catalog->providers.isEmpty())
           finishCatalog(catalog, true);
         else {
+          catalog->providersComplete = true;
           catalog->tokens.clear();
           readLibrary(catalog, 0);
         }
@@ -1082,6 +1096,45 @@ void LibraryCatalog::readResumes(const std::shared_ptr<Catalog> &catalog,
         }
       });
 }
+static QHash<QString, QString> generations(const QVariantList &providers) {
+  QHash<QString, QString> result;
+  for (const auto &value : providers) {
+    const auto provider = value.toMap();
+    result.insert(provider.value(QStringLiteral("id")).toString(),
+                  provider.value(QStringLiteral("generation")).toString());
+  }
+  return result;
+}
+// Rows of a provider that left or restarted with a new generation no longer
+// identify its content, so a kept catalogue drops them (ADR-0147).
+bool LibraryCatalog::dropReplacedProviders(const QVariantList &providers) {
+  const auto current = generations(providers);
+  QSet<QString> replaced;
+  for (auto shown = m_shownGenerations.cbegin();
+       shown != m_shownGenerations.cend(); ++shown)
+    if (current.value(shown.key()) != shown.value())
+      replaced.insert(shown.key());
+  for (const auto &id : std::as_const(replaced))
+    m_shownGenerations.remove(id);
+  m_items.removeIf(
+      [&](const ItemRow &row) { return replaced.contains(row.providerId); });
+  m_collections.removeIf([&](const CollectionRow &row) {
+    return replaced.contains(row.providerId);
+  });
+  m_hierarchies.removeIf([&](const QVariant &value) {
+    return replaced.contains(
+        value.toMap().value(QStringLiteral("providerId")).toString());
+  });
+  return !replaced.isEmpty();
+}
+bool LibraryCatalog::hasContent() const {
+  if (!m_items.isEmpty() || !m_collections.isEmpty())
+    return true;
+  for (const auto &value : m_hierarchies)
+    if (!value.toMap().value(QStringLiteral("folders")).toList().isEmpty())
+      return true;
+  return false;
+}
 void LibraryCatalog::finishCatalog(const std::shared_ptr<Catalog> &catalog,
                                    bool success) {
   m_refreshing = false;
@@ -1089,29 +1142,43 @@ void LibraryCatalog::finishCatalog(const std::shared_ptr<Catalog> &catalog,
     refresh();
     return;
   }
+  // A failed refresh keeps a complete catalogue that is already shown; the
+  // next signal or the fallback timer retries (ADR-0147, SY-07).
+  const auto shown = m_complete;
   m_loaded = true;
   m_connected = true;
   const auto everyProviderFailed =
       !catalog->providers.isEmpty() &&
       catalog->failed >= catalog->providers.size();
   if (!success || everyProviderFailed) {
-    m_error = true;
-    m_unreachable = false;
-    m_items.clear();
-    m_hierarchies.clear();
-    m_collections.clear();
+    const auto dropped =
+        shown && catalog->providersComplete &&
+        dropReplacedProviders(catalog->providers);
+    if (!shown || (dropped && !hasContent())) {
+      m_error = true;
+      m_unreachable = false;
+      m_items.clear();
+      m_hierarchies.clear();
+      m_collections.clear();
+      m_shownGenerations.clear();
+      m_complete = false;
+    }
   } else if (catalog->providers.isEmpty() && catalog->sawLibrary) {
     m_error = false;
     m_unreachable = true;
     m_items.clear();
     m_hierarchies.clear();
     m_collections.clear();
+    m_shownGenerations.clear();
+    m_complete = false;
   } else {
     m_error = false;
     m_unreachable = false;
     m_items = catalog->items;
     m_collections = catalog->collections;
     m_hierarchies = catalog->hierarchies;
+    m_shownGenerations = generations(catalog->providers);
+    m_complete = true;
   }
   publish();
   if (!m_pendingLocal.isEmpty()) {

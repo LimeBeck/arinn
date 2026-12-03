@@ -242,6 +242,11 @@ path may cross the shell interface. Yandex uses provider-hosted device-code
 sign-in and Secret Service storage. A device-code prompt shows a QR code for
 its public HTTPS verification address alongside the written address and short
 code. The short code is entered separately on the verification page.
+When a source cannot read a saved connection because its credential storage
+is locked, *Sources* offers **Unlock credential storage**. The system's prompt
+handles the password. After unlock, the provider attempts to restore the saved
+connection and verify music access. Dismissing the prompt keeps the saved
+connection and lets the user retry ([ADR-0146](../adr/0146-restore-music-connections-from-locked-credential-storage.md)).
 The owner authorized the CloudMus-compatible
 SDK application registration (including its embedded secret) on 2026-11-04,
 superseding the own-public-client-only constraint. The browser confirms the short
@@ -603,13 +608,15 @@ Media and library operation lists are fixed by [ADR-0054](../adr/0054-media-and-
 
 State is transferred as **snapshot + revision**, not as many imperative events. A revision is scoped to `(provider_id, capability)`, is a `uint64` starting at 1 and grows strictly within one `generation`; a generation is a UUID issued by the daemon at each registration. A consumer subscribes before reading, buffers notifications and re-reads when it sees a higher revision. Large lists are paged (≤ 200 entries or 256 KiB per page), bound to one generation/revision. A new generation invalidates the old snapshot and all pending operations.
 
+The same model applies to all state that crosses a process boundary and is shown or tracked over time, including state owned by the daemon or a platform adapter: a read returns its epoch or generation and revision atomically with the content. Any change to a visible field, including backend state, last error and recovery, is a new revision; continuous progress such as playback position is published as an anchor and does not bump it. A failed, partial or timed-out read never replaces the last complete snapshot; the consumer keeps it, marks it stale and shows the error ([ADR-0147](../adr/0147-one-state-synchronization-model-on-every-boundary.md), [state synchronization](../architecture/state-synchronization.md)).
+
 ### 9.4. Events
 
-Subscriptions deliver `StateChanged(provider_id, capability, generation, revision)`, provider availability changes and Activity changes. Events do not carry full state; after `StateChanged` the consumer fetches the snapshot. Events may be coalesced; stale replies are dropped.
+Subscriptions deliver `StateChanged(provider_id, capability, generation, revision)`, provider availability changes and Activity changes. Events do not carry full state; after `StateChanged` the consumer fetches the snapshot. Events may be coalesced; stale replies are dropped. Every producer of such state emits its change signal after the internal commit; polling is only a fallback for lost signals.
 
 ### 9.5. Operations
 
-Every operation that may touch an external application is asynchronous. Typed methods take a caller `request_id` (UUID) and return an operation object immediately after validation. Operation states: queued, running, succeeded, failed, cancelled. Default timeouts: IPC admission/read 3 s; controls, activate, seek 5 s; launch, open, createTab 30 s; handshake 10 s. The launch timeout covers dispatch; an application launch whose application scope is still starting stays running beyond it ([§7.2](#72-applications-steam-and-es-de)). After a timeout the outcome is unknown until reconciled with a snapshot. Cancellation is best effort and never rolls back side effects; an application launch is cancellable while it is running ([§6.5](#65-performance-principles)). The daemon never retries mutating commands; duplicate `(caller, request_id)` returns the same operation. Details: [implementation baseline](../architecture/implementation-baseline.md).
+Every operation that may touch an external application is asynchronous. Typed methods take a caller `request_id` (UUID) and return an operation object immediately after validation. Operation states: queued, running, succeeded, failed, cancelled. Default timeouts: IPC admission/read 3 s; controls, activate, seek 5 s; launch, open, createTab 30 s; handshake 10 s. The launch timeout covers dispatch; an application launch whose application scope is still starting stays running beyond it ([§7.2](#72-applications-steam-and-es-de)). After a timeout the outcome is unknown until reconciled with a snapshot. A successful operation that changes published state reports the generation and revision from which its effect is visible, or that this is unknown; clients wait for that revision rather than re-reading on a timer ([ADR-0147](../adr/0147-one-state-synchronization-model-on-every-boundary.md)). Cancellation is best effort and never rolls back side effects; an application launch is cancellable while it is running ([§6.5](#65-performance-principles)). The daemon never retries mutating commands; duplicate `(caller, request_id)` returns the same operation. Details: [implementation baseline](../architecture/implementation-baseline.md).
 
 ### 9.6. Errors
 

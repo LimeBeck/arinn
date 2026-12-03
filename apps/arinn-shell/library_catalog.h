@@ -147,6 +147,8 @@ private:
   QList<ItemRow> m_publishedItems;
   QString m_publishedState;
   QList<CollectionRow> m_collections;
+  // Provider ID to generation of the catalogue on screen.
+  QHash<QString, QString> m_shownGenerations;
   QString m_operation;
   QString m_launchingId;
   QString m_pendingProvider, m_pendingLocal;

@@ -134,6 +134,7 @@ LibraryCatalog::LibraryCatalog(QObject *parent) : QObject(parent) {
             m_items.clear();
     m_hierarchies.clear();
             m_collections.clear();
+            m_shownGenerations.clear();
             setOperation(QString());
             publish();
             refresh();
@@ -514,6 +515,7 @@ void LibraryCatalog::refresh() {
               m_items.clear();
     m_hierarchies.clear();
               m_collections.clear();
+              m_shownGenerations.clear();
               publish();
               if (m_dirty)
                 refresh();
@@ -1092,27 +1094,26 @@ void LibraryCatalog::readResumes(const std::shared_ptr<Catalog> &catalog,
         }
       });
 }
+static QHash<QString, QString> generations(const QVariantList &providers) {
+  QHash<QString, QString> result;
+  for (const auto &value : providers) {
+    const auto provider = value.toMap();
+    result.insert(provider.value(QStringLiteral("id")).toString(),
+                  provider.value(QStringLiteral("generation")).toString());
+  }
+  return result;
+}
 // Rows of a provider that left or restarted with a new generation no longer
 // identify its content, so a kept catalogue drops them (ADR-0147).
 bool LibraryCatalog::dropReplacedProviders(const QVariantList &providers) {
-  QHash<QString, QString> current;
-  for (const auto &value : providers) {
-    const auto provider = value.toMap();
-    current.insert(provider.value(QStringLiteral("id")).toString(),
-                   provider.value(QStringLiteral("generation")).toString());
-  }
+  const auto current = generations(providers);
   QSet<QString> replaced;
-  for (const auto &row : std::as_const(m_items))
-    if (current.value(row.providerId) != row.generation)
-      replaced.insert(row.providerId);
-  for (const auto &row : std::as_const(m_collections))
-    if (!current.contains(row.providerId))
-      replaced.insert(row.providerId);
-  for (const auto &value : std::as_const(m_hierarchies)) {
-    const auto id = value.toMap().value(QStringLiteral("providerId")).toString();
-    if (!current.contains(id))
-      replaced.insert(id);
-  }
+  for (auto shown = m_shownGenerations.cbegin();
+       shown != m_shownGenerations.cend(); ++shown)
+    if (current.value(shown.key()) != shown.value())
+      replaced.insert(shown.key());
+  for (const auto &id : std::as_const(replaced))
+    m_shownGenerations.remove(id);
   m_items.removeIf(
       [&](const ItemRow &row) { return replaced.contains(row.providerId); });
   m_collections.removeIf([&](const CollectionRow &row) {
@@ -1149,6 +1150,7 @@ void LibraryCatalog::finishCatalog(const std::shared_ptr<Catalog> &catalog,
       m_items.clear();
       m_hierarchies.clear();
       m_collections.clear();
+      m_shownGenerations.clear();
     }
   } else if (catalog->providers.isEmpty() && catalog->sawLibrary) {
     m_error = false;
@@ -1156,12 +1158,14 @@ void LibraryCatalog::finishCatalog(const std::shared_ptr<Catalog> &catalog,
     m_items.clear();
     m_hierarchies.clear();
     m_collections.clear();
+    m_shownGenerations.clear();
   } else {
     m_error = false;
     m_unreachable = false;
     m_items = catalog->items;
     m_collections = catalog->collections;
     m_hierarchies = catalog->hierarchies;
+    m_shownGenerations = generations(catalog->providers);
   }
   publish();
   if (!m_pendingLocal.isEmpty()) {

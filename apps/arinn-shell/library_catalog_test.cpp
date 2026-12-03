@@ -1045,6 +1045,26 @@ private slots:
     QVERIFY(catalog.entries().isEmpty());
     QCOMPARE(catalog.libraryState(), QStringLiteral("error"));
   }
+  // Codex review of #921: a provider with collections and no items showed
+  // no generation in its rows, so its stale tabs were kept.
+  void aFailedReadAfterACollectionOnlyProviderRestartDropsItsTabs() {
+    LibraryDaemon daemon;
+    daemon.collections = {{QStringLiteral("films"), QStringLiteral("Films"),
+                           QStringLiteral("film")}};
+    daemon.features.clear();
+    QVERIFY(registerBus(daemon));
+    LibraryCatalog catalog;
+    QTRY_COMPARE(catalog.libraryState(), QStringLiteral("empty"));
+    const auto tabs = catalog.tabs().size();
+    daemon.providers[0].generation = QStringLiteral("g-library-restarted");
+    daemon.rejectLibrary = true;
+    const auto reads = daemon.libraryReads;
+    catalog.refresh();
+    QTRY_VERIFY(daemon.libraryReads > reads);
+    QTest::qWait(100);
+    QCOMPARE(catalog.libraryState(), QStringLiteral("error"));
+    QVERIFY(catalog.tabs().size() < tabs);
+  }
   void failedRefreshKeepsTheShownCatalogue() {
     LibraryDaemon daemon;
     daemon.collections = {{QStringLiteral("films"), QStringLiteral("Films"),

@@ -114,10 +114,14 @@ held. The backend is unavailable only when no Home sequence can be grabbed. `qui
 and the remote's Menu keys (`Menu`, `XF86MenuKB`) are grabbed the same way next to
 the Home keys. The Menu keys are released while the shell is the active window and
 grabbed again once another window becomes active. A change of `_NET_ACTIVE_WINDOW`
-wakes the adapter's loop at once (`focus_watch.rs`: a second X connection that
-only listens for that property, so the loop does not wake on its own replies),
-so the grabs follow focus within milliseconds instead of at the next 0.5 s tick;
-without the watch the tick still follows focus (#507). A press is reported with
+wakes the adapter's loop at once (`window_watch.rs`: a second X connection that
+only listens, so the loop does not wake on its own replies), so the grabs follow
+focus within milliseconds instead of at the next 0.5 s tick; without the watch
+the tick still follows focus (#507). The same watch wakes the loop when
+`_NET_CLIENT_LIST` changes and when a listed client's `_NET_WM_STATE`,
+`_NET_WM_WINDOW_TYPE`, `WM_CLASS` or desktop identity property changes. The
+inventory is then published on the change; a title change wakes nothing
+([ADR-0148](../adr/0148-confirmed-activation-in-platform-adapters.md)). A press is reported with
 `ReportQuickMenuRequest` after the same unlocked check and Home state, with the
 same output (`x11-screen`) as a Home request, so it arms the Activity background too.
 For a quick-menu press the adapter raises and activates the shell only after that
@@ -153,8 +157,13 @@ package is removed ([ADR-0111](../adr/0111-power-key.md)). Home snapshots the ex
 and keeps it across repeated Home presses. Return validates that token in the
 current inventory before dispatch. The shell receives all-desktops, fullscreen/above and
 activation EWMH messages; ordinary activation and close also use EWMH messages.
-An operation acknowledges checked request dispatch; the window manager retains
-focus and placement policy, so this is not proof of desktop qualification.
+Close acknowledges checked request dispatch. Activation is acknowledged only once
+`_NET_ACTIVE_WINDOW` names the target, in a snapshot or among the activations the
+window watch recorded since just before dispatch. Otherwise it fails with
+`Timeout` after 2 seconds, or `NotFound` if the window is gone
+([ADR-0148](../adr/0148-confirmed-activation-in-platform-adapters.md)). The window
+manager keeps its focus and placement policy, so this is not proof of desktop
+qualification.
 See the [EWMH specification](https://specifications.freedesktop.org/wm/latest-single/).
 
 Managed video uses the exact canonical non-nil UUID from the native WM_CLASS
@@ -492,8 +501,16 @@ grabbed while `org.arinn.Daemon1` has no owner or without a usable session
 bus, that the keys are grabbed as
 soon as it appears and released again when it goes, and that the Menu keys
 follow the shell's focus within 0.2 s rather than at the 0.5 s tick (#507). The
-ignored `focus_watch` test checks that only `_NET_ACTIVE_WINDOW` changes wake the
-loop.
+ignored `window_watch` tests check which root and client property changes wake the
+loop (not other root properties, unlisted windows or titles) and that activations
+after a mark are recorded. The ignored end-to-end tests in
+`platform/x11/tests/confirmed_activation.rs` use a scripted daemon, with the test as
+window manager. They check three things (ADR-0148):
+
+- an activation is acknowledged only after `_NET_ACTIVE_WINDOW` names the target,
+  and after the inventory that shows it active;
+- one that never happens fails with `Timeout` after about 2 s;
+- fullscreen changes reach the daemon within 0.2 s.
 
 The Arch Qt CI job installs Xvfb and runs the native tests with `--include-ignored`.
 The installed-package session check also runs the XFCE helper suite on a private

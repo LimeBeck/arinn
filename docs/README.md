@@ -20,6 +20,10 @@
 | [State synchronization](architecture/state-synchronization.md) | One synchronization model on every boundary ([ADR-0147](adr/0147-one-state-synchronization-model-on-every-boundary.md)), audit and migration plan |
 | [Plugin API](plugin-api/README.md) | Production XML, SDK semantics, [media and download extensions](plugin-api/mvp-extensions.md) |
 
+## Proposals
+
+[Shell UI technology spike](architecture/ui-technology-spike.md): planned comparison of Qt/QML with alternative shell technologies; no decision.
+
 ## Phase 1 progress
 
 [Implementation record](architecture/phase-1-progress.md): completed foundations, verification and remaining runtime work.

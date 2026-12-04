@@ -71,7 +71,7 @@ impl Credentials {
     }
 }
 
-/// Implementations must never log credentials or fall back to plaintext files.
+/// Implementations must never log credentials or expose them through UI state.
 pub trait CredentialStore: Send + Sync {
     fn load(&self) -> impl Future<Output = Result<Option<Credentials>, Error>> + Send;
     fn save(&self, credentials: &Credentials) -> impl Future<Output = Result<(), Error>> + Send;
@@ -85,7 +85,7 @@ pub trait CredentialStore: Send + Sync {
     fn unlock(&self, _client_id: Option<&str>) -> impl Future<Output = Result<(), Error>> + Send {
         async { Err(Error::Locked) }
     }
-    /// Synchronous local approval checkpoint after the remote write succeeds.
+    /// Synchronous local approval after the credential write succeeds.
     fn commit(&self, _credentials: &Credentials) -> Result<(), Error> {
         Ok(())
     }
@@ -165,7 +165,7 @@ impl<S> Session<S> {
     }
 }
 
-// Dropping a caller must not abandon a Secret Service write already submitted.
+// Dropping a caller must not abandon a credential write already submitted.
 // Owned commit/cleanup tasks outlive that caller and serialize through gate.
 struct Lease<S: CredentialStore + 'static> {
     session: Arc<Session<S>>,
@@ -417,8 +417,8 @@ impl<S: CredentialStore + 'static> DeviceAuth<S> {
                     session.store.clear().await?;
                     return Err(Error::Cancelled);
                 }
-                // A failed checkpoint commit must not leave a live token in
-                // the keyring that nothing will activate or remove.
+                // A failed approval commit must not leave a live token in
+                // storage that nothing will activate or remove.
                 if let Err(error) = session.store.commit(&credentials) {
                     *active = None;
                     let _ = session.store.revoke(Some(&credentials.nonce));

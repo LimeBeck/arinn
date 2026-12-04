@@ -7,13 +7,15 @@ use crate::{
     probe::Ffprobe,
 };
 use arinn_music_common::{
-    Track, paths,
+    Track,
+    changes::Changes,
+    paths,
     playback::{Playback, Resolver, entity},
     player::{Player, Source},
 };
 use arinn_plugin_sdk::runtime::{
-    MusicCatalogue, MusicHandler, MusicService, SettingsHandler, TextsHandler, run_music_on,
-    serve_settings, serve_texts, startup_settings,
+    MusicCatalogue, MusicHandler, MusicPublisher, MusicService, SettingsHandler, TextsHandler,
+    run_music_on, serve_settings, serve_texts, startup_settings,
 };
 use arinn_protocol::{
     music::{Command, Entity, Query, State},
@@ -28,7 +30,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex as StdMutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
 };
 use tokio::sync::RwLock;
@@ -69,7 +71,10 @@ pub struct Local {
     view: Arc<RwLock<View>>,
     playback: Arc<Playback>,
     scanning: AtomicBool,
-    scan_revision: AtomicU64,
+    /// The SDK's publisher, whose revision station texts are bound to.
+    publisher: std::sync::OnceLock<MusicPublisher>,
+    /// Told about every change of the published state (ADR-0147).
+    changes: Changes,
     shutdown: Arc<AtomicBool>,
     assets: Arc<tokio::sync::Semaphore>,
     /// The library station's next tracks: the library shuffled, dealt in
@@ -152,7 +157,8 @@ impl Local {
             view,
             playback,
             scanning: AtomicBool::new(false),
-            scan_revision: AtomicU64::new(0),
+            publisher: std::sync::OnceLock::new(),
+            changes: Changes::default(),
             shutdown: Arc::new(AtomicBool::new(false)),
             assets: Arc::new(tokio::sync::Semaphore::new(2)),
             deck: tokio::sync::Mutex::new(Vec::new()),
@@ -390,7 +396,7 @@ impl Local {
         if self.shutdown.load(Ordering::Acquire) || self.scanning.swap(true, Ordering::AcqRel) {
             return;
         }
-        self.scan_revision.fetch_add(1, Ordering::AcqRel);
+        self.changed();
         let owner = self.clone();
         tokio::spawn(async move {
             let library = owner.library.clone();
@@ -425,14 +431,19 @@ impl Local {
                 owner.view.write().await.degraded = true;
             }
             owner.scanning.store(false, Ordering::Release);
-            owner.scan_revision.fetch_add(1, Ordering::AcqRel);
+            owner.changed();
         });
     }
     async fn publish(&self, view: View) {
         let mut current = self.view.write().await;
         if view.revision >= current.revision {
             *current = view;
+            drop(current);
+            self.changed();
         }
+    }
+    fn changed(&self) {
+        self.changes.notify();
     }
     async fn playlist(&self, command: &Command) -> Result<(), ErrorCode> {
         let tracks = if command.action == "save_playlist" {
@@ -450,6 +461,7 @@ impl Local {
         let id = command.entity.clone();
         let action = command.action.clone();
         let published = self.view.clone();
+        let changes = self.changes.clone();
         tokio::spawn(async move {
             let view = tokio::task::spawn_blocking(move || {
                 let mut library = library.try_lock().map_err(|_| ErrorCode::Unavailable)?;
@@ -475,6 +487,8 @@ impl Local {
             let mut current = published.write().await;
             if view.revision >= current.revision {
                 *current = view;
+                drop(current);
+                changes.notify();
             }
             Ok(())
         })
@@ -533,6 +547,11 @@ impl std::ops::Deref for LocalService {
     }
 }
 impl MusicHandler for LocalService {
+    fn attach(&self, publisher: MusicPublisher) {
+        self.playback.attach(publisher.clone());
+        self.changes.attach(publisher.clone());
+        let _ = self.publisher.set(publisher);
+    }
     fn supports_assets(&self) -> bool {
         true
     }
@@ -557,10 +576,6 @@ impl MusicHandler for LocalService {
         Box::pin(async move {
             let mut state = self.playback.state().await;
             state.catalogue_revision = self.view.read().await.revision;
-            state.revision = state
-                .revision
-                .saturating_add(self.scan_revision.load(Ordering::Acquire))
-                .saturating_add(state.catalogue_revision);
             state.actions.extend([
                 "scan".into(),
                 "save_playlist".into(),
@@ -681,6 +696,12 @@ impl MusicHandler for LocalService {
         })
     }
 }
+impl LocalService {
+    /// The state the SDK last published: a station text names its revision.
+    async fn published(&self) -> Option<State> {
+        self.publisher.get()?.published().await
+    }
+}
 impl TextsHandler for LocalService {
     fn catalog(&self) -> arinn_protocol::localization::Catalog {
         arinn_music_common::fixed_texts::catalog(
@@ -717,7 +738,7 @@ impl TextsHandler for LocalService {
             use arinn_music_common::fixed_texts::{provider_name, resolved};
             use arinn_protocol::localization::Scope;
             let state = if requests.iter().any(|r| r.scope == Scope::MusicStation) {
-                Some(self.state().await?)
+                self.published().await
             } else {
                 None
             };
@@ -1100,6 +1121,50 @@ mod tests {
         assert_eq!(catalog.locales, ["ru"]);
         assert!(!TextsHandler::translations(&service)["ru"].is_empty());
         drop(service);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+    /// ADR-0147, SY-01: scanning and library changes reach the SDK's
+    /// publisher, which publishes them with a new revision; station texts
+    /// are bound only to a revision the SDK published.
+    #[tokio::test]
+    async fn library_changes_are_reported_to_the_publisher() {
+        use std::sync::atomic::AtomicUsize;
+        let directory =
+            std::env::temp_dir().join(format!("arinn-local-changes-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let root = scanned(&directory, &["one.wav"]);
+        let local = Local::open_in(
+            directory.join("music"),
+            &directory,
+            PathBuf::from("/nonexistent-arinn-test-player"),
+            vec![root],
+        )
+        .await
+        .unwrap();
+        let changes = Arc::new(AtomicUsize::new(0));
+        let counted = changes.clone();
+        local.changes.on_change(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        local.rescan();
+        assert_eq!(changes.load(Ordering::SeqCst), 1, "a scan starting");
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+        while local.scanning.load(Ordering::Acquire) {
+            assert!(tokio::time::Instant::now() < deadline, "the scan ends");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let scanned = changes.load(Ordering::SeqCst);
+        assert!(scanned >= 2, "a scan ending");
+        rescanned(&local).await;
+        assert!(changes.load(Ordering::SeqCst) > scanned, "a new view");
+        let viewed = changes.load(Ordering::SeqCst);
+        let track = local.view.read().await.tracks[0].id.clone();
+        let mut save = command("save_playlist", "", &track);
+        save.text = "Synthetic playlist".into();
+        local.playlist(&save).await.unwrap();
+        assert!(changes.load(Ordering::SeqCst) > viewed, "a saved playlist");
+        assert!(LocalService(local.clone()).published().await.is_none());
+        drop(local);
         std::fs::remove_dir_all(directory).unwrap();
     }
     /// #811: the library station has the same ID and is pinnable after

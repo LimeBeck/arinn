@@ -117,6 +117,8 @@ public:
   qulonglong page1Revision = 3, page2Revision = 3;
   bool loopSecond = false;
   QString downloadsError; // error name for GetDownloads
+  bool rejectStatus = false;
+  int statusReads = 0;
   QString operationState = QStringLiteral("succeeded");
   QString operationError;
   bool holdOperation = false;
@@ -199,6 +201,12 @@ public:
       return true;
     }
     if (member == QLatin1String("Status")) {
+      ++statusReads;
+      if (rejectStatus) {
+        bus.send(message.createErrorReply(QStringLiteral("org.arinn.Error1.Unavailable"),
+                                          QStringLiteral("fixture")));
+        return true;
+      }
       body.beginStructure();
       body << QStringLiteral("epoch") << true << QStringLiteral("generation")
            << qulonglong(1) << true << QString() << QString() << QString()
@@ -1275,7 +1283,10 @@ private slots:
     QCOMPARE(catalog.jobs().size(), 200);
     daemon->page1.append(job(QStringLiteral("j200"), QStringLiteral("queued")));
     reload(catalog);
-    QCOMPARE(catalog.downloadsState(), QStringLiteral("error"));
+    // The shown queue stays and is marked stale (ADR-0147, SY-07).
+    QCOMPARE(catalog.downloadsState(), QStringLiteral("populated"));
+    QCOMPARE(catalog.jobs().size(), 200);
+    QVERIFY(catalog.stale());
   }
 
   // Review of #310: generations must be UUIDs, and a registry page over 200
@@ -1297,7 +1308,8 @@ private slots:
       daemon->providers.append(other);
     }
     catalog.refresh();
-    QTRY_COMPARE(catalog.downloadsState(), QStringLiteral("error"));
+    QTRY_VERIFY(catalog.stale());
+    QCOMPARE(catalog.downloadsState(), QStringLiteral("populated"));
   }
 
   // Review of #310: ids may contain newlines; (a, "b\nc") and ("a\nb", c)
@@ -1339,7 +1351,8 @@ private slots:
     QCOMPARE(catalog.downloadsState(), QStringLiteral("populated"));
     daemon->page1 = page(4080);
     reload(catalog);
-    QCOMPARE(catalog.downloadsState(), QStringLiteral("error"));
+    QCOMPARE(catalog.downloadsState(), QStringLiteral("populated"));
+    QVERIFY(catalog.stale());
   }
 
   void pagingAndRevisions() {
@@ -1349,29 +1362,105 @@ private slots:
     QTRY_COMPARE(catalog.downloadsState(), QStringLiteral("populated"));
     QCOMPARE(catalog.jobs().size(), 2);
 
-    // A page from another revision is a torn read.
+    // A page from another revision is a torn read. Each failed read keeps
+    // the shown queue and marks it stale (ADR-0147, SY-07).
     daemon->page2Revision = 4;
     reload(catalog);
-    QCOMPARE(catalog.downloadsState(), QStringLiteral("error"));
-    QVERIFY(catalog.jobs().isEmpty());
+    QCOMPARE(catalog.downloadsState(), QStringLiteral("populated"));
+    QCOMPARE(catalog.jobs().size(), 2);
+    QVERIFY(catalog.stale());
 
     // A token that repeats is a loop.
     daemon->page2Revision = 3;
     daemon->loopSecond = true;
     reload(catalog);
-    QCOMPARE(catalog.downloadsState(), QStringLiteral("error"));
+    QCOMPARE(catalog.jobs().size(), 2);
+    QVERIFY(catalog.stale());
 
     // A generation other than the provider's is stale.
     daemon->loopSecond = false;
     daemon->pageGeneration = QStringLiteral("old");
     reload(catalog);
-    QCOMPARE(catalog.downloadsState(), QStringLiteral("error"));
+    QCOMPARE(catalog.jobs().size(), 2);
+    QVERIFY(catalog.stale());
 
+    // An empty complete snapshot replaces it.
     daemon->pageGeneration = QString::fromLatin1(generation1);
     daemon->page1.clear();
     daemon->page2.clear();
     reload(catalog);
     QCOMPARE(catalog.downloadsState(), QStringLiteral("empty"));
+    QVERIFY(!catalog.stale());
+  }
+
+  // ADR-0147, SY-07: a failed refresh, including a refused status read
+  // while the daemon keeps its name, keeps the shown queue, and a later
+  // retry recovers without a change signal.
+  void aFailedRefreshKeepsTheShownQueue() {
+    daemon->page1 = {job(QStringLiteral("a"), QStringLiteral("queued"))};
+    recordFlows();
+    DownloadCatalog catalog;
+    QTRY_COMPARE(catalog.downloadsState(), QStringLiteral("populated"));
+    QSignalSpy changes(&catalog, &DownloadCatalog::catalogChanged);
+    daemon->downloadsError = QStringLiteral("Internal");
+    reload(catalog);
+    QCOMPARE(catalog.downloadsState(), QStringLiteral("populated"));
+    QCOMPARE(jobById(catalog, QStringLiteral("a")).value(QStringLiteral("state")).toString(),
+             QStringLiteral("queued"));
+    QVERIFY(catalog.stale());
+    QCOMPARE(changes.count(), 1);
+    QCOMPARE(flowsNamed("downloads.read").last().outcome, QString("failed"));
+
+    daemon->downloadsError.clear();
+    daemon->rejectStatus = true;
+    const auto statuses = daemon->statusReads;
+    catalog.refresh();
+    QTRY_VERIFY(daemon->statusReads > statuses);
+    QTest::qWait(50);
+    QCOMPARE(catalog.downloadsState(), QStringLiteral("populated"));
+    QCOMPARE(catalog.jobs().size(), 1);
+    QVERIFY(catalog.stale());
+
+    daemon->rejectStatus = false;
+    daemon->page1.first().state = QStringLiteral("downloading");
+    QTRY_VERIFY_WITH_TIMEOUT(!catalog.stale(), 5000);
+    QCOMPARE(jobById(catalog, QStringLiteral("a")).value(QStringLiteral("state")).toString(),
+             QStringLiteral("downloading"));
+  }
+
+  // ADR-0147: a provider whose read fails keeps its rows while another
+  // provider's rows update; its restart under a new generation drops them.
+  void aFailingProviderKeepsItsRowsWhileOthersUpdate() {
+    daemon->page1 = {job(QStringLiteral("a"), QStringLiteral("queued"))};
+    ProviderWire second;
+    second.id = QStringLiteral("dl2");
+    second.path = QDBusObjectPath(QStringLiteral("/org/arinn/Daemon1/providers/p_dl2"));
+    daemon->providers.append(second);
+    daemon->otherPages.insert(second.path.path(), {job(QStringLiteral("b"), QStringLiteral("queued"))});
+    DownloadCatalog catalog;
+    QTRY_COMPARE(catalog.jobs().size(), 2);
+    const auto b = [&] {
+      for (const auto &value : catalog.jobs()) {
+        const auto map = value.toMap();
+        if (map.value(QStringLiteral("title")).toString() == QLatin1String("Job b"))
+          return map;
+      }
+      return QVariantMap{};
+    };
+    daemon->downloadsError = QStringLiteral("Internal");
+    daemon->otherPages[second.path.path()].first().state = QStringLiteral("downloading");
+    reload(catalog);
+    QCOMPARE(catalog.jobs().size(), 2);
+    QCOMPARE(jobById(catalog, QStringLiteral("a")).value(QStringLiteral("state")).toString(),
+             QStringLiteral("queued"));
+    QCOMPARE(b().value(QStringLiteral("state")).toString(), QStringLiteral("downloading"));
+    QVERIFY(catalog.stale());
+
+    daemon->providers.first().generation = QString::fromLatin1(generation2);
+    reload(catalog);
+    QCOMPARE(catalog.jobs().size(), 1);
+    QVERIFY(jobById(catalog, QStringLiteral("a")).isEmpty());
+    QVERIFY(catalog.stale());
   }
 
   void unavailableService() {

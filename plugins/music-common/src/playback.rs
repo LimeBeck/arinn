@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Arinn contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::changes::{Changes, Tracked};
 use crate::{
     Track,
     player::{Player, Source},
     queue::Queue,
 };
+use arinn_plugin_sdk::runtime::{MusicPublisher, monotonic_us};
 use arinn_protocol::{
     music::{self, Command, Entity, QueueEntry, State},
     validation::ErrorCode,
@@ -90,6 +92,13 @@ struct Data {
     waiting_end: bool,
     played_us: u64,
     clock: tokio::time::Instant,
+    /// `CLOCK_MONOTONIC` time at which `position` was observed; 0 before.
+    position_at: u64,
+}
+/// Sets the position and the time it was observed, its anchor.
+fn place(d: &mut Data, position: u64) {
+    d.position = position;
+    d.position_at = monotonic_us();
 }
 pub struct Playback {
     data: Mutex<Data>,
@@ -99,6 +108,8 @@ pub struct Playback {
     load_changes: tokio::sync::watch::Sender<u64>,
     prefetch_limit: Arc<tokio::sync::Semaphore>,
     events: tokio::sync::broadcast::Sender<PlaybackEvent>,
+    /// Every mutable access to `data` notifies it (ADR-0147).
+    changes: Changes,
 }
 impl Playback {
     pub fn new(player: Player, resolver: Arc<dyn Resolver>) -> Arc<Self> {
@@ -126,6 +137,7 @@ impl Playback {
                 waiting_end: false,
                 played_us: 0,
                 clock: tokio::time::Instant::now(),
+                position_at: 0,
             }),
             io: Mutex::new(()),
             player,
@@ -133,6 +145,7 @@ impl Playback {
             load_changes: tokio::sync::watch::channel(0).0,
             prefetch_limit: Arc::new(tokio::sync::Semaphore::new(1)),
             events: tokio::sync::broadcast::channel(128).0,
+            changes: Changes::default(),
         });
         let weak = Arc::downgrade(&this);
         tokio::spawn(async move {
@@ -140,8 +153,15 @@ impl Playback {
         });
         this
     }
+    /// The provider's publisher; set once, from `MusicHandler::attach`.
+    pub fn attach(&self, publisher: MusicPublisher) {
+        self.changes.attach(publisher);
+    }
+    async fn lock(&self) -> Tracked<'_, Data> {
+        self.changes.lock(&self.data).await
+    }
     pub async fn state(&self) -> State {
-        let d = self.data.lock().await;
+        let d = self.lock().await;
         let entry = |e: &crate::queue::Entry| {
             d.tracks.get(&e.track).map(|t| QueueEntry {
                 occurrence: e.occurrence.to_string(),
@@ -194,6 +214,12 @@ impl Playback {
             session: d.session.clone(),
             playback: d.status.clone(),
             position_us: d.position,
+            position_at_us: d.position_at,
+            position_rate: if d.status == "playing" && d.position_at > 0 {
+                1000
+            } else {
+                0
+            },
             current: d.queue.current().and_then(entry).map(|mut current| {
                 if d.duration > 0 {
                     current.track.duration_us = d.duration;
@@ -246,7 +272,7 @@ impl Playback {
             return Err(ErrorCode::NotFound);
         }
         let token = {
-            let mut d = self.data.lock().await;
+            let mut d = self.lock().await;
             d.token = d.token.checked_add(1).ok_or(ErrorCode::Internal)?;
             self.load_changes.send_replace(d.token);
             d.prepared.clear();
@@ -277,7 +303,7 @@ impl Playback {
             d.tracks = tracks.into_iter().map(|t| (t.id.clone(), t)).collect();
             d.status = "loading".into();
             d.loaded = false;
-            d.position = 0;
+            place(&mut d, 0);
             d.duration = 0;
             d.seek_end = None;
             d.error = None;
@@ -295,7 +321,7 @@ impl Playback {
     /// as after a rescan of retagged files (review of #815). Returns whether
     /// anything changed.
     pub async fn refresh_tracks(&self, fresh: &std::collections::BTreeMap<String, Track>) -> bool {
-        let mut d = self.data.lock().await;
+        let mut d = self.lock().await;
         let mut changed = false;
         for (id, track) in d.tracks.iter_mut() {
             if let Some(new) = fresh.get(id)
@@ -311,7 +337,7 @@ impl Playback {
         changed
     }
     pub async fn remaining(&self, session: &str) -> Result<Vec<Track>, ErrorCode> {
-        let d = self.data.lock().await;
+        let d = self.lock().await;
         if d.session != session || d.session.is_empty() || d.station.is_some() {
             return Err(ErrorCode::Conflict);
         }
@@ -332,10 +358,10 @@ impl Playback {
         Ok(ids.filter_map(|id| d.tracks.get(id).cloned()).collect())
     }
     pub async fn batch_ids(&self) -> std::collections::HashSet<String> {
-        self.data.lock().await.origins.values().cloned().collect()
+        self.lock().await.origins.values().cloned().collect()
     }
     pub async fn begin_radio_refill(&self, replace: bool) -> Result<RadioRefill, ErrorCode> {
-        let mut d = self.data.lock().await;
+        let mut d = self.lock().await;
         let request = if replace {
             d.queue.begin_replacement()
         } else {
@@ -351,7 +377,7 @@ impl Playback {
         })
     }
     pub async fn fail_radio_refill(&self, refill: RadioRefill, error: ErrorCode) {
-        let mut d = self.data.lock().await;
+        let mut d = self.lock().await;
         if d.session == refill.session && d.queue.fail_refill(refill.request).is_ok() {
             d.refill = "failed".into();
             d.refill_error = Some(error);
@@ -384,7 +410,7 @@ impl Playback {
         batch: String,
         dedupe: bool,
     ) -> Result<(), ErrorCode> {
-        let mut d = self.data.lock().await;
+        let mut d = self.lock().await;
         if d.session != refill.session {
             return Err(ErrorCode::Conflict);
         }
@@ -444,7 +470,7 @@ impl Playback {
             d.clock = tokio::time::Instant::now();
             d.waiting_end = false;
             d.seek_end = None;
-            d.position = 0;
+            place(&mut d, 0);
             d.duration = 0;
             d.status = "loading".into();
             Some(d.token)
@@ -464,7 +490,7 @@ impl Playback {
         self.prepare_next().await;
     }
     async fn prepare_next(&self) {
-        let mut d = self.data.lock().await;
+        let mut d = self.lock().await;
         if !d.loaded && d.status != "playing" && d.status != "paused" {
             d.prepared.clear();
             return;
@@ -542,7 +568,7 @@ impl Playback {
             }
             let mut changes = self.load_changes.subscribe();
             {
-                let d = self.data.lock().await;
+                let d = self.lock().await;
                 if d.token != token {
                     return;
                 }
@@ -558,7 +584,7 @@ impl Playback {
     async fn load_current_once(self: &Arc<Self>, token: u64) -> Option<u64> {
         let mut changes = self.load_changes.subscribe();
         let (id, prepared) = {
-            let mut d = self.data.lock().await;
+            let mut d = self.lock().await;
             if d.token != token {
                 return None;
             }
@@ -576,11 +602,11 @@ impl Playback {
         };
         {
             let _io = self.io.lock().await;
-            if self.data.lock().await.token != token {
+            if self.lock().await.token != token {
                 return None;
             }
             if let Err(error) = self.player.stop().await {
-                let mut d = self.data.lock().await;
+                let mut d = self.lock().await;
                 if d.token == token {
                     d.status = "stopped".into();
                     d.error = Some(error);
@@ -607,7 +633,7 @@ impl Playback {
             tokio::select! {biased;_=changes.changed()=>return None,result=resolving=>result};
 
         let _io = self.io.lock().await;
-        if self.data.lock().await.token != token {
+        if self.lock().await.token != token {
             return None;
         }
         let result = match source {
@@ -617,7 +643,7 @@ impl Playback {
         if result.is_err() {
             let _ = self.player.stop().await;
         }
-        let mut d = self.data.lock().await;
+        let mut d = self.lock().await;
         if d.token != token {
             return None;
         }
@@ -656,7 +682,7 @@ impl Playback {
         d.played_us = 0;
         d.clock = tokio::time::Instant::now();
         d.waiting_end = false;
-        d.position = 0;
+        place(d, 0);
         d.duration = 0;
         d.seek_end = None;
         d.status = "loading".into();
@@ -665,7 +691,7 @@ impl Playback {
     }
     pub async fn stop(&self) -> Result<State, ErrorCode> {
         let token = {
-            let mut d = self.data.lock().await;
+            let mut d = self.lock().await;
             d.token += 1;
             self.load_changes.send_replace(d.token);
             d.status = "loading".into();
@@ -674,7 +700,7 @@ impl Playback {
         };
         let _io = self.io.lock().await;
         let stopped = self.player.stop().await;
-        let mut d = self.data.lock().await;
+        let mut d = self.lock().await;
         if d.token == token {
             d.prepared.clear();
             d.queue.stop();
@@ -689,7 +715,7 @@ impl Playback {
             d.tracks.clear();
             d.session.clear();
             d.status = "stopped".into();
-            d.position = 0;
+            place(&mut d, 0);
             d.error = stopped.err();
             d.refill_error = None;
             d.revision += 1;
@@ -700,7 +726,7 @@ impl Playback {
     }
     pub async fn command(self: &Arc<Self>, command: &Command) -> Result<State, ErrorCode> {
         let expected = {
-            let d = self.data.lock().await;
+            let d = self.lock().await;
             if d.session != command.session || d.session.is_empty() {
                 return Err(ErrorCode::Conflict);
             }
@@ -713,7 +739,7 @@ impl Playback {
             "stop" => return self.stop().await,
             "next" | "previous" => {
                 let token = {
-                    let mut d = self.data.lock().await;
+                    let mut d = self.lock().await;
                     refill(&mut d)?;
                     stamp(&mut d);
                     let skipped = event(&d, EventKind::Skipped);
@@ -735,7 +761,7 @@ impl Playback {
                     d.clock = tokio::time::Instant::now();
                     d.waiting_end = false;
                     prune_radio(&mut d);
-                    d.position = 0;
+                    place(&mut d, 0);
                     d.duration = 0;
                     d.loaded = false;
                     d.seek_end = None;
@@ -749,7 +775,7 @@ impl Playback {
                 });
             }
             "remove" => {
-                let mut d = self.data.lock().await;
+                let mut d = self.lock().await;
                 let occurrence = command
                     .occurrence
                     .parse()
@@ -763,7 +789,7 @@ impl Playback {
             "pause" | "resume" | "seek" => {
                 let _io = self.io.lock().await;
                 let seek_end = {
-                    let d = self.data.lock().await;
+                    let d = self.lock().await;
                     if d.token != expected {
                         return Err(ErrorCode::Conflict);
                     }
@@ -783,12 +809,12 @@ impl Playback {
                 };
                 self.player.command(value).await?;
                 let snapshot = self.player.poll().await?;
-                let mut d = self.data.lock().await;
+                let mut d = self.lock().await;
                 if d.token != expected {
                     return Err(ErrorCode::Conflict);
                 }
                 stamp(&mut d);
-                d.position = snapshot.position_us;
+                place(&mut d, snapshot.position_us);
                 if snapshot.duration_us > 0 {
                     d.duration = snapshot.duration_us;
                 }
@@ -836,7 +862,7 @@ impl Playback {
                 return;
             };
             let token = {
-                let d = this.data.lock().await;
+                let d = this.lock().await;
                 if !d.loaded {
                     continue;
                 }
@@ -844,7 +870,7 @@ impl Playback {
             };
             let io = this.io.lock().await;
             let result = this.player.poll().await;
-            let mut d = this.data.lock().await;
+            let mut d = this.lock().await;
             if d.token != token {
                 continue;
             }
@@ -859,7 +885,7 @@ impl Playback {
                         d.seek_end = None;
                     }
                     stamp(&mut d);
-                    d.position = snapshot.position_us;
+                    place(&mut d, snapshot.position_us);
                     if snapshot.duration_us > 0 {
                         d.duration = snapshot.duration_us;
                     }
@@ -915,7 +941,7 @@ impl Playback {
                                 d.clock = tokio::time::Instant::now();
                                 d.waiting_end = false;
                                 prune_radio(&mut d);
-                                d.position = 0;
+                                place(&mut d, 0);
                                 d.duration = 0;
                                 d.status = "loading".into();
                                 d.seek_end = None;
@@ -2612,6 +2638,92 @@ for line in stream:
         assert_eq!(state.error, None);
         assert!(state.position_us >= 4_000_000, "polling continued");
         playback.stop().await.unwrap();
+        drop(playback);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+    /// ADR-0147, SY-01: playback reports its changes to the provider's
+    /// publisher, including ones its own polling observes, and publishes
+    /// the position as an anchor that follows real time while playing.
+    #[tokio::test]
+    async fn playback_reports_changes_and_anchors_the_position() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let directory = std::env::temp_dir().join(format!(
+            "am-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .unwrap();
+        let executable = directory.join("fixture.py");
+        std::fs::write(&executable,r##"#!/usr/bin/python3
+import json,socket,sys,time
+path=next(x.split('=',1)[1] for x in sys.argv if x.startswith('--input-ipc-server='))
+server=socket.socket(socket.AF_UNIX);server.bind(path);server.listen(1)
+connection,_=server.accept();stream=connection.makefile('rwb',buffering=0)
+start=None
+for line in stream:
+ request=json.loads(line);command=request['command'];data=None;error='success'
+ if command[0]=='loadfile':
+  start=time.monotonic()
+  stream.write((json.dumps({'event':'start-file','playlist_entry_id':7})+'\n').encode())
+  stream.write(b'{"event":"file-loaded"}\n')
+ elif command[0]=='get_property':
+  prop=command[1]
+  if prop=='playlist/0/id':data=7
+  elif prop in ('idle-active','pause'):data=False
+  elif prop=='time-pos':data=time.monotonic()-start
+  elif prop=='duration':data=600
+ stream.write((json.dumps({'request_id':request['request_id'],'data':data,'error':error})+'\n').encode())
+"##).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let playback = Playback::new(
+            Player::new(&directory, executable).unwrap(),
+            Arc::new(FixtureResolver),
+        );
+        let changes = Arc::new(AtomicUsize::new(0));
+        let counted = changes.clone();
+        playback.changes.on_change(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        playback
+            .play(vec![Track {
+                id: "one".into(),
+                available: true,
+                ..Track::default()
+            }])
+            .await
+            .unwrap();
+        let started = changes.load(Ordering::SeqCst);
+        assert!(started > 0, "starting is a change");
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while playback.state().await.playback != "playing" {
+            assert!(tokio::time::Instant::now() < deadline, "never playing");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(
+            changes.load(Ordering::SeqCst) > started,
+            "the poll that sees playback start reports it"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+        let state = playback.state().await;
+        let now = monotonic_us();
+        assert_eq!(state.position_rate, 1000);
+        assert!(state.validate().is_ok());
+        assert!(state.position_at_us > 0 && now - state.position_at_us < 1_000_000);
+        assert_eq!(
+            state.position_now(now + 2_000_000) - state.position_now(now),
+            2_000_000
+        );
+        let stopping = changes.load(Ordering::SeqCst);
+        playback.stop().await.unwrap();
+        assert!(
+            changes.load(Ordering::SeqCst) > stopping,
+            "stopping is a change"
+        );
+        let stopped = playback.state().await;
+        assert_eq!(stopped.position_rate, 0);
         drop(playback);
         std::fs::remove_dir_all(directory).unwrap();
     }

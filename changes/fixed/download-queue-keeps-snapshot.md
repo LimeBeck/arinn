@@ -1,0 +1,1 @@
+- The Downloads queue keeps showing the last complete list when a refresh fails, instead of replacing it with an error. A download service that fails while another works keeps its downloads on screen. Failed reads are retried with backoff ([ADR-0147](docs/adr/0147-one-state-synchronization-model-on-every-boundary.md)).

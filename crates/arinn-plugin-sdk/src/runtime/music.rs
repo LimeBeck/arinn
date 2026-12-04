@@ -9,7 +9,68 @@ pub struct MusicCatalogue {
     pub revision: u64,
     pub entries: Vec<Entity>,
 }
+/// `CLOCK_MONOTONIC` in microseconds: the clock of the position anchor
+/// (`State::position_at_us`), shared by every process on the machine.
+pub fn monotonic_us() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid, writable timespec; CLOCK_MONOTONIC is
+    // always available on Linux.
+    let result = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    debug_assert_eq!(result, 0);
+    u64::try_from(now.tv_sec).unwrap_or(0) * 1_000_000
+        + u64::try_from(now.tv_nsec).unwrap_or(0) / 1000
+}
+/// The SDK's side of a music provider's published state (ADR-0147), handed
+/// to the handler once through [`MusicHandler::attach`].
+#[derive(Clone)]
+pub struct MusicPublisher {
+    changes: Arc<tokio::sync::Notify>,
+    data: Arc<Mutex<MusicData>>,
+}
+impl MusicPublisher {
+    /// Something a state read would show may have changed. The SDK reads the
+    /// state, and if its content changed, bumps the revision and emits
+    /// `StateChanged`. Calls coalesce; a call during a read causes one more.
+    pub fn notify(&self) {
+        self.changes.notify_one();
+    }
+    /// The state most recently published, with the revision the daemon and
+    /// the shell see; None before the first read of a registration.
+    pub async fn published(&self) -> Option<State> {
+        self.data.lock().await.latest.clone()
+    }
+}
+/// Position differences up to this much from the anchor's line are
+/// progress, not a change (ADR-0147 rule 2).
+const ANCHOR_TOLERANCE_US: u64 = 500_000;
+/// Whether `next` publishes the same state as `anchor`: equal apart from
+/// the revision, with the position on the anchor's line.
+fn same_state(anchor: &State, next: &State) -> bool {
+    let content = |s: &State| State {
+        revision: 0,
+        position_us: 0,
+        position_at_us: 0,
+        ..s.clone()
+    };
+    content(anchor) == content(next)
+        && anchor
+            .position_now(next.position_at_us)
+            .abs_diff(next.position_us)
+            <= ANCHOR_TOLERANCE_US
+}
 pub trait MusicHandler: Send + Sync + 'static {
+    /// Receives the publisher once, when the service is created. A handler
+    /// calls [`MusicPublisher::notify`] after every change a state read
+    /// would show, so the change is signalled without waiting for a read.
+    fn attach(&self, _publisher: MusicPublisher) {}
+    /// The provider's current state. The SDK owns `revision` and replaces
+    /// the handler's value with the published revision. A handler should
+    /// set the position anchor when it observes the position; otherwise
+    /// the SDK stamps the read time, and a playing state advances at normal
+    /// speed.
     fn state(&self) -> Pin<Box<dyn Future<Output = Result<State, ErrorCode>> + Send + '_>>;
     fn catalogue(
         &self,
@@ -50,6 +111,8 @@ const LEASE: Duration = Duration::from_secs(30);
 /// Bound reset cleanup. Commands retain ownership until a terminal receipt;
 /// a transport deadline must not cancel a possible committed mutation.
 const RESET_LIMIT: Duration = Duration::from_secs(10);
+/// The daemon's deadline for a state query (music.md).
+const STATE_LIMIT: Duration = Duration::from_secs(3);
 /// Retained snapshot and cached page data across all leases.
 const RETAINED: usize = 16 * 1024 * 1024;
 struct MusicData {
@@ -57,12 +120,45 @@ struct MusicData {
     generation: String,
     leases: HashMap<String, Lease>,
     commands: VecDeque<(String, Command, Result<String, ErrorCode>)>,
+    /// The published revision of this generation; 0 before its first read.
+    revision: u64,
+    /// The state as of the last revision bump: later reads are compared
+    /// with it, so slow drift from its position line is still a change.
+    anchor: Option<State>,
+    /// The state most recently returned, at `revision`.
+    latest: Option<State>,
+}
+impl MusicData {
+    /// Publish `state`: a new revision unless it is the same state as the
+    /// anchor. Returns it with the published revision, and whether the
+    /// revision changed.
+    fn commit(&mut self, mut state: State) -> (State, bool) {
+        let changed = !self.anchor.as_ref().is_some_and(|a| same_state(a, &state));
+        if changed {
+            self.revision += 1;
+        }
+        state.revision = self.revision;
+        if changed {
+            self.anchor = Some(state.clone());
+        }
+        self.latest = Some(state.clone());
+        (state, changed)
+    }
+    fn forget_state(&mut self) {
+        self.revision = 0;
+        self.anchor = None;
+        self.latest = None;
+    }
 }
 #[derive(Clone)]
 pub struct MusicService {
     handler: Arc<dyn MusicHandler>,
     data: Arc<Mutex<MusicData>>,
     serial: Arc<Mutex<()>>,
+    /// Orders state reads with their commits, so an older read never
+    /// publishes after a newer one.
+    publish: Arc<Mutex<()>>,
+    changes: Arc<tokio::sync::Notify>,
     initial_pages: Arc<tokio::sync::Semaphore>,
     command_slots: Arc<tokio::sync::Semaphore>,
     registrations: tokio::sync::watch::Sender<Option<RegistrationContext>>,
@@ -71,21 +167,66 @@ pub struct MusicService {
 }
 impl MusicService {
     pub fn new(handler: impl MusicHandler) -> Self {
-        Self {
+        let service = Self {
             handler: Arc::new(handler),
             data: Arc::new(Mutex::new(MusicData {
                 owner: String::new(),
                 generation: String::new(),
                 leases: HashMap::new(),
                 commands: VecDeque::new(),
+                revision: 0,
+                anchor: None,
+                latest: None,
             })),
             serial: Arc::new(Mutex::new(())),
+            publish: Arc::new(Mutex::new(())),
+            changes: Arc::new(tokio::sync::Notify::new()),
             initial_pages: Arc::new(tokio::sync::Semaphore::new(2)),
             command_slots: Arc::new(tokio::sync::Semaphore::new(32)),
             registrations: tokio::sync::watch::channel(None).0,
             running: Arc::new(AtomicBool::new(false)),
             updates: tokio::sync::watch::channel((String::new(), 0)).0,
+        };
+        service.handler.attach(MusicPublisher {
+            changes: service.changes.clone(),
+            data: service.data.clone(),
+        });
+        service
+    }
+    /// Read the handler's state and publish it (ADR-0147). A read that
+    /// fails publishes `fallback` when given. A changed state gets a new
+    /// revision and, when `signal` is set, a `StateChanged`.
+    async fn refresh(&self, fallback: Option<State>, signal: bool) -> Result<State, ErrorCode> {
+        let _publish = self.publish.lock().await;
+        let read = async {
+            let state = self.handler.state().await?;
+            state.validate()?;
+            Ok(state)
         }
+        .await;
+        let mut state = match (read, fallback) {
+            (Ok(state), _) | (Err(_), Some(state)) => state,
+            (Err(error), None) => return Err(error),
+        };
+        if state.position_at_us == 0 {
+            state.position_at_us = monotonic_us();
+            state.position_rate = if state.playback == "playing" { 1000 } else { 0 };
+        }
+        let (state, update) = {
+            let mut d = self.data.lock().await;
+            if d.generation.is_empty() {
+                return Err(ErrorCode::Unavailable);
+            }
+            let (state, changed) = d.commit(state);
+            (
+                state,
+                (changed && signal).then(|| (d.generation.clone(), d.revision)),
+            )
+        };
+        if let Some(update) = update {
+            self.updates.send_replace(update);
+        }
+        Ok(state)
     }
     pub fn registrations(&self) -> tokio::sync::watch::Receiver<Option<RegistrationContext>> {
         self.registrations.subscribe()
@@ -247,8 +388,7 @@ impl MusicService {
         #[zbus(header)] h: Header<'_>,
     ) -> production::Result<String> {
         self.ready(generation, &h).await?;
-        let state = self.handler.state().await?;
-        state.validate()?;
+        let state = self.refresh(None, true).await?;
         self.ready(generation, &h).await?;
         Ok(music::encode(&state)?)
     }
@@ -299,10 +439,12 @@ impl MusicService {
         }
         // Preserve the receipt across a daemon transport timeout. A local
         // commit must not be cancelled and replayed under the same identity.
+        // The receipt carries a state read after the command, published
+        // like any other read, so it never goes back behind a newer one.
         let result = async {
             let state = self.handler.command(command.clone()).await?;
             state.validate()?;
-            music::encode(&state)
+            music::encode(&self.refresh(Some(state), true).await?)
         }
         .await;
         self.ready(generation, &h).await?;
@@ -366,16 +508,32 @@ impl Endpoint for MusicService {
                 .at(production::PROVIDER_PATH, MusicAssets(self.clone()))
                 .await?;
         }
+        // Publishes what the handler reports through MusicPublisher::notify.
+        let service = self.clone();
+        tokio::spawn(async move {
+            loop {
+                service.changes.notified().await;
+                if !service.running.load(Ordering::Acquire) {
+                    return;
+                }
+                if service.data.lock().await.generation.is_empty() {
+                    continue;
+                }
+                let _ = service.refresh(None, true).await;
+            }
+        });
         Ok(())
     }
     async fn clear(&self) {
         let _serial = self.serial.lock().await;
         let _ = tokio::time::timeout(RESET_LIMIT, self.handler.reset()).await;
+        let _publish = self.publish.lock().await;
         let mut d = self.data.lock().await;
         d.generation.clear();
         d.owner.clear();
         d.leases.clear();
         d.commands.clear();
+        d.forget_state();
     }
     async fn daemon_owner(&self) -> String {
         self.data.lock().await.owner.clone()
@@ -386,9 +544,18 @@ impl Endpoint for MusicService {
     async fn registered(&self) -> bool {
         !self.data.lock().await.generation.is_empty()
     }
+    /// Revision 1 of the new generation is its first read, which the
+    /// registration announces. A failed first read leaves revision 1 to the
+    /// next one.
     async fn install(&self, generation: &str) -> Result<(), ErrorCode> {
         validation::id(generation)?;
-        self.data.lock().await.generation = generation.into();
+        {
+            let _publish = self.publish.lock().await;
+            let mut d = self.data.lock().await;
+            d.generation = generation.into();
+            d.forget_state();
+        }
+        let _ = tokio::time::timeout(STATE_LIMIT, self.refresh(None, false)).await;
         Ok(())
     }
     async fn emit(&self, c: &zbus::Connection, g: &str, r: u64) -> zbus::Result<()> {
@@ -447,6 +614,67 @@ mod tests {
             search: String::new(),
             token: token.into(),
         }
+    }
+    fn playing(position_us: u64, position_at_us: u64) -> State {
+        State {
+            session: "session".into(),
+            playback: "playing".into(),
+            position_us,
+            position_at_us,
+            position_rate: 1000,
+            ..State::default()
+        }
+    }
+    /// ADR-0147 rules 1 and 2: the SDK owns the revision. Only a content
+    /// change bumps it; progress along the anchor's line, however far, does
+    /// not, and a read returns the fresh anchor point at the same revision.
+    #[tokio::test]
+    async fn only_a_changed_state_bumps_the_published_revision() {
+        let service = MusicService::new(Catalogue);
+        let mut d = service.data.lock().await;
+        let (first, changed) = d.commit(State {
+            revision: 41,
+            ..State::default()
+        });
+        assert!(changed);
+        assert_eq!(first.revision, 1, "the handler's revision is replaced");
+        assert!(!d.commit(State::default()).1, "an equal state");
+
+        assert!(d.commit(playing(0, 10_000_000)).1);
+        for second in 1..=600 {
+            let (state, changed) = d.commit(playing(
+                second * 1_000_000 + 50_000,
+                10_000_000 + second * 1_000_000,
+            ));
+            assert!(!changed, "progress at {second} s");
+            assert_eq!(state.revision, 2);
+        }
+        assert_eq!(d.latest.as_ref().unwrap().position_us, 600_050_000);
+
+        let seek = playing(30_000_000, 700_000_000);
+        assert!(d.commit(seek).1, "a seek");
+        let stalled = playing(30_000_000, 700_600_000);
+        assert!(d.commit(stalled).1, "a stall beyond the tolerance");
+        let paused = State {
+            playback: "paused".into(),
+            position_rate: 0,
+            ..playing(30_000_000, 701_000_000)
+        };
+        assert!(d.commit(paused.clone()).1, "pausing changes the rate");
+        let later = State {
+            position_at_us: 900_000_000,
+            ..paused.clone()
+        };
+        assert!(!d.commit(later).1, "a paused position stays");
+        let feedback = State {
+            feedback: "liked".into(),
+            ..paused
+        };
+        let (state, changed) = d.commit(feedback);
+        assert!(changed, "any other field");
+        assert_eq!(state.revision, 6);
+        d.forget_state();
+        assert_eq!(d.commit(State::default()).0.revision, 1, "a new generation");
     }
     /// Review of #710: continuation leases copied the first page's expiry, so
     /// every cursor of a listing died 30 s after page one, however recently

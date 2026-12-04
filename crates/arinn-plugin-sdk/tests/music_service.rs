@@ -319,20 +319,205 @@ async fn scenario() {
     let _ = runner.await;
 }
 
+/// A provider whose state the test changes, reporting each change through
+/// the SDK's publisher like a real handler.
+#[derive(Clone, Default)]
+struct Live {
+    state: Arc<std::sync::Mutex<State>>,
+    publisher: Arc<std::sync::OnceLock<runtime::MusicPublisher>>,
+}
+impl Live {
+    fn change(&self, change: impl FnOnce(&mut State)) {
+        change(&mut self.state.lock().unwrap());
+        self.publisher.get().unwrap().notify();
+    }
+}
+impl MusicHandler for Live {
+    fn attach(&self, publisher: runtime::MusicPublisher) {
+        assert!(self.publisher.set(publisher).is_ok());
+    }
+    fn state(&self) -> Pin<Box<dyn Future<Output = Result<State, ErrorCode>> + Send + '_>> {
+        Box::pin(async move { Ok(self.state.lock().unwrap().clone()) })
+    }
+    fn catalogue(
+        &self,
+        _query: Query,
+    ) -> Pin<Box<dyn Future<Output = Result<MusicCatalogue, ErrorCode>> + Send + '_>> {
+        Box::pin(async { Err(ErrorCode::Unsupported) })
+    }
+    fn command(
+        &self,
+        _command: Command,
+    ) -> Pin<Box<dyn Future<Output = Result<State, ErrorCode>> + Send + '_>> {
+        Box::pin(async move {
+            self.state.lock().unwrap().feedback = "liked".into();
+            self.state().await
+        })
+    }
+    fn reset(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async {})
+    }
+}
+/// ADR-0147, SY-01: a provider change reaches the daemon as `StateChanged`
+/// without any read, with the revision the next read returns. Progress
+/// along the position anchor's line is not a change; pausing is.
+async fn signals() {
+    use futures_util::StreamExt as _;
+    let bus = common::Bus::start();
+    let daemon = bus.connection().await;
+    daemon
+        .object_server()
+        .at(production::PATH, Daemon)
+        .await
+        .unwrap();
+    daemon.request_name(production::SERVICE).await.unwrap();
+    let provider = bus.connection().await;
+    let handler = Live::default();
+    let service = MusicService::new(handler.clone());
+    let mut registrations = service.registrations();
+    let runner = tokio::spawn(runtime::run_music_on(provider.clone(), service));
+    let generation = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(context) = registrations.borrow_and_update().clone() {
+                break context.generation;
+            }
+            registrations.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let destination = provider.unique_name().unwrap().clone();
+    let proxy = MusicProviderProxy::builder(&daemon)
+        .destination(destination.clone())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let mut changes = zbus::Proxy::new(
+        &daemon,
+        destination,
+        production::PROVIDER_PATH,
+        music::PROVIDER_INTERFACE,
+    )
+    .await
+    .unwrap()
+    .receive_signal("StateChanged")
+    .await
+    .unwrap();
+    let read =
+        async || -> State { music::decode(&proxy.get_state(&generation).await.unwrap()).unwrap() };
+    let first = read().await;
+    assert_eq!(first.revision, 1, "the registration's first read");
+    let mut next = async |within: Duration| -> Option<(String, u64)> {
+        tokio::time::timeout(within, changes.next())
+            .await
+            .ok()
+            .flatten()
+            .map(|m| m.body().deserialize::<(String, u64)>().unwrap())
+    };
+    while next(Duration::from_millis(200)).await.is_some() {}
+
+    let now = runtime::monotonic_us();
+    handler.change(|s| {
+        s.session = "session".into();
+        s.playback = "playing".into();
+        s.position_us = 1_000_000;
+        s.position_at_us = now;
+        s.position_rate = 1000;
+    });
+    assert_eq!(
+        next(Duration::from_secs(2)).await,
+        Some((generation.clone(), 2)),
+        "a change is signalled without a read"
+    );
+    assert_eq!(read().await.revision, 2);
+
+    handler.change(|s| {
+        s.position_us += 1_500_000;
+        s.position_at_us += 1_500_000;
+    });
+    assert_eq!(next(Duration::from_millis(400)).await, None, "progress");
+    let progressed = read().await;
+    assert_eq!(progressed.revision, 2);
+    assert_eq!(progressed.position_us, 2_500_000, "a fresh anchor point");
+
+    handler.change(|s| {
+        s.playback = "paused".into();
+        s.position_rate = 0;
+    });
+    assert_eq!(
+        next(Duration::from_secs(2)).await,
+        Some((generation.clone(), 3))
+    );
+    handler.change(|_| {});
+    assert_eq!(next(Duration::from_millis(400)).await, None, "no change");
+
+    let command = Command {
+        request_id: uuid::Uuid::new_v4().to_string(),
+        action: "like".into(),
+        session: "session".into(),
+        entity: String::new(),
+        occurrence: String::new(),
+        position_us: 0,
+        replaces_provider: String::new(),
+        replaces_session: String::new(),
+        text: String::new(),
+    };
+    let client = daemon.unique_name().unwrap().as_str();
+    let receipt: State = music::decode(
+        &proxy
+            .command(&generation, client, &music::encode(&command).unwrap())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!((receipt.revision, receipt.feedback.as_str()), (4, "liked"));
+    assert_eq!(
+        next(Duration::from_secs(2)).await,
+        Some((generation.clone(), 4)),
+        "a command's effect is signalled"
+    );
+    assert_eq!(
+        handler
+            .publisher
+            .get()
+            .unwrap()
+            .published()
+            .await
+            .unwrap()
+            .revision,
+        4
+    );
+    runner.abort();
+    let _ = runner.await;
+}
+
+#[test]
+fn private_music_state_changes_are_signalled_with_the_published_revision() {
+    child(
+        "private_music_state_changes_are_signalled_with_the_published_revision",
+        signals,
+    );
+}
+
 #[test]
 fn private_music_owner_cursors_and_caller_scoped_receipts() {
+    child(
+        "private_music_owner_cursors_and_caller_scoped_receipts",
+        scenario,
+    );
+}
+
+/// Runs `body` in a child process with the launch context the SDK reads.
+fn child<F: Future<Output = ()>>(name: &str, body: fn() -> F) {
     if std::env::var_os("ARINN_MUSIC_SERVICE_CHILD").is_some() {
-        tokio::runtime::Runtime::new().unwrap().block_on(scenario());
+        tokio::runtime::Runtime::new().unwrap().block_on(body());
         return;
     }
     let token = std::env::temp_dir().join(format!("arinn-music-token-{}", uuid::Uuid::new_v4()));
     std::fs::write(&token, "fixture-token").unwrap();
     let result = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "private_music_owner_cursors_and_caller_scoped_receipts",
-            "--nocapture",
-        ])
+        .args(["--exact", name, "--nocapture"])
         .env("ARINN_MUSIC_SERVICE_CHILD", "1")
         .env("ARINN_PROVIDER_ID", "fixture")
         .env("ARINN_PLUGIN_ID", "fixture")

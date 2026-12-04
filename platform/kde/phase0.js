@@ -411,7 +411,9 @@ workspace.windowRemoved.connect(w => {
     else if (playback && playback.shell === w) releasePlayback(false);
     windowTokens.delete(w);
     if (id(w) === target) { detachedTarget = target; target = ""; if (homeVisible) reportHome(false); }
-    if (activation && activation.window === w && !activation.observed) settleActivation("NotFound", "window_removed");
+    // An observed target that vanishes before its inventory commits is gone
+    // before completion; no committed inventory may ever show it active.
+    if (activation && activation.window === w) settleActivation("NotFound", "window_removed");
     publishInventory();
 });
 
@@ -602,9 +604,11 @@ function inventoryTick() {
     if (!daemonOwner) return;
     if (inventoryOwner && inventoryOwner !== daemonOwner) resetInventory();
     const now = Date.now();
+    // An observed activation waits only for its publication, which the
+    // publishing watchdog bounds.
     if ((connectingAt && now - connectingAt > 5000) ||
         (publishingAt && now - publishingAt > 3500) ||
-        (controllingAt && now - controllingAt > 2500)) resetInventory();
+        (controllingAt && now - controllingAt > 2500 && !(activation && activation.observed))) resetInventory();
     if (!platformGeneration) {
         if (connectingAt) return;
         if (!inventoryInstance) inventoryInstance = uuid();

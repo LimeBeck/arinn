@@ -596,8 +596,9 @@ test('ADR-0147: an activation is acknowledged only after the inventory showing i
     f.focus(f.activity);
     assert.equal(f.commitReplies.length, 1, 'the activation is being published');
     assert.equal(f.acknowledgements.length, acks, 'the acknowledgement waits for the commit');
-    f.advance(2500); f.refresh();
+    f.advance(3000); f.refresh();
     assert.equal(f.acknowledgements.length, acks, 'an observed activation does not time out');
+    assert.equal(f.commitReplies.length, 1, 'nor does the control watchdog reset it');
     f.commitReplies.shift()();
     assert.equal(f.snapshots.at(-1).rows[0][3] & 1, 1);
     assert.deepEqual(f.acknowledgements.slice(acks).map(a => a[2]), ['']);
@@ -610,6 +611,24 @@ test('ADR-0147: an activation is acknowledged only after the inventory showing i
     assert.equal(f.acknowledgements.length, before);
     f.commitReplies.shift()();
     assert.deepEqual(f.acknowledgements.slice(before).map(a => a[2]), ['']);
+});
+
+test('ADR-0147: an observed target that vanishes before its inventory commits is NotFound', () => {
+    const f = fixture({ deferInventory: true });
+    const flush = () => { while (f.commitReplies.length) f.commitReplies.shift()(); };
+    flush();
+    const token = f.snapshots.at(-1).rows[0][0];
+    f.show();
+    flush();
+    f.refuseFocus(f.activity);
+    const acks = f.acknowledgements.length;
+    f.command('activate', token);
+    f.focus(f.activity);
+    assert.equal(f.commitReplies.length, 1, 'the activation is being published');
+    f.remove(f.activity);
+    assert.deepEqual(f.acknowledgements.slice(acks).map(a => a[2]), ['NotFound']);
+    flush();
+    assert.equal(f.acknowledgements.length, acks + 1, 'the commit acknowledges nothing more');
 });
 
 test('ADR-0147: an activation KWin never reports fails with Timeout and keeps the inventory', () => {

@@ -4,7 +4,9 @@
 //! Native account lifecycle. Credential-bearing operations stay in this process.
 use crate::{
     auth::{self, CredentialStore, DeviceAuth},
-    secrets::SecretService,
+    secret_service::SecretService,
+    secrets::{FileStore, Store},
+    settings::CredentialStorage,
 };
 use arinn_music_common::{paths, storage::Storage};
 use arinn_plugin_sdk::runtime::{
@@ -27,7 +29,7 @@ struct Account {
     prompt_deadline: Option<tokio::time::Instant>,
     browser_request: Option<tokio::sync::oneshot::Sender<()>>,
 }
-struct Service<S: CredentialStore + 'static = SecretService> {
+struct Service<S: CredentialStore + 'static = Store> {
     auth: Option<Arc<DeviceAuth<S>>>,
     account: Arc<Mutex<Account>>,
     runtime: Option<Arc<crate::runtime::Runtime>>,
@@ -715,6 +717,8 @@ pub async fn serve(connection: zbus::Connection) -> Result<(), ErrorCode> {
         Some(std::env::var("ARINN_YANDEX_CLIENT_ID").unwrap_or_else(|_| DEFAULT_CLIENT_ID.into()))
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
+    let values = startup_settings(&crate::settings::schema());
+    let credential_storage = crate::settings::credential_storage(&values)?;
     let bus = connection.clone();
     let auth = tokio::task::spawn_blocking(move || {
         let Some(client_id) = client_id else {
@@ -733,9 +737,18 @@ pub async fn serve(connection: zbus::Connection) -> Result<(), ErrorCode> {
                 id
             }
         };
-        let reference = paths::group("account", &provider).replace(':', "-");
-        let store = SecretService::new(bus, &reference, &directory.join("oauth-approval"))
-            .map_err(normalize)?;
+        let store = match credential_storage {
+            CredentialStorage::File => Store::File(
+                FileStore::new(&directory.join("oauth-credentials")).map_err(normalize)?,
+            ),
+            CredentialStorage::SecretService => {
+                let reference = paths::group("account", &provider).replace(':', "-");
+                Store::SecretService(
+                    SecretService::new(bus, &reference, &directory.join("oauth-approval"))
+                        .map_err(normalize)?,
+                )
+            }
+        };
         let client_secret = (client_id == crate::compatibility::CLIENT_ID)
             .then_some(crate::compatibility::CLIENT_SECRET);
         DeviceAuth::new(&client_id, client_secret, &device, store)
@@ -753,7 +766,6 @@ pub async fn serve(connection: zbus::Connection) -> Result<(), ErrorCode> {
         std::path::PathBuf::from("mpv"),
     )?;
     let runtime = crate::runtime::Runtime::new(player, pins)?;
-    let values = startup_settings(&crate::settings::schema());
     runtime
         .set_prefetch_tracks(crate::settings::count(&values)?)
         .await?;
@@ -772,7 +784,10 @@ pub async fn serve(connection: zbus::Connection) -> Result<(), ErrorCode> {
         .map_err(|_| ErrorCode::Internal)?;
     serve_settings(
         &connection,
-        crate::settings::Settings(runtime),
+        crate::settings::Settings {
+            runtime,
+            credential_storage,
+        },
         service.registrations(),
     )
     .await

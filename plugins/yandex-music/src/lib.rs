@@ -11,6 +11,7 @@ pub mod catalogue;
 mod compatibility;
 mod parse;
 pub mod runtime;
+pub mod secret_service;
 pub mod secrets;
 pub mod service;
 mod settings;

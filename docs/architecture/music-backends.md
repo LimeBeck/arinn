@@ -13,7 +13,7 @@ The [research](music-discovery.md) remains the source for feasibility limits.
 | --- | --- | --- |
 | `arinn-music-common` | Metadata, bounded finite/radio queue, private atomic state, owned audio-only player, natural playback events and continuous refill | Installed audio qualification |
 | `arinn-plugin-music-local` | Persistent catalogue/playlists, registration, snapshot paging, root settings, background scan, finite playback, the library station (`station:library`, a shuffled continuous queue the provider tops up from the published catalogue; `radio` with a track or group plays the whole group first), bounded artwork extraction and native playlist save/delete | Native package/audio qualification |
-| `arinn-plugin-yandex-music` | Device-code controller, staged Secret Service lifecycle, catalogue/search/liked content, signed stream resolution, artwork and continuous radio runtime | Live deployment-client, account and authenticated audio qualification |
+| `arinn-plugin-yandex-music` | Device-code controller, selectable private-file/Secret Service credential lifecycle, catalogue/search/liked content, signed stream resolution, artwork and continuous radio runtime | Live deployment-client, account and authenticated audio qualification |
 
 The proposed [music contract](../plugin-api/music.md) and
 [ADR-0134](../adr/0134-native-music-catalogue-and-session.md) add protocol, SDK,
@@ -146,6 +146,22 @@ Connect. An override does not receive the compatibility registration's secret.
 Stored tokens carry their issuing client ID; unknown/old-client tokens require
 fresh sign-in rather than silently restoring under another registration.
 
+The `credential_storage` enum in the provider settings selects `file` (the
+default) or `secret-service`. It is available through the generic Settings UI
+and in `config.toml`:
+
+```toml
+[providers.yandex-music.settings]
+credential_storage = "secret-service"
+```
+
+The backend is selected once at provider startup. A changed value answers
+`Unsupported` to a live Apply and takes effect at the next provider start. The
+backends do not copy tokens between one another. Signing in is required when the
+selected backend has no approved saved connection; an older connection left in
+that backend can otherwise be restored. Disconnect clears the currently selected
+backend and does not search for or remove credentials left in the other backend.
+
 Connect obtains the short code and exposes **Open sign-in in browser**. The
 provider opens its verification page through the generic
 [temporary authorization route](../plugin-api/browser-authorization.md). The
@@ -165,17 +181,16 @@ library succeeds; HTTP 403 becomes `restricted`/PermissionDenied with an explici
 Music access explanation, rather than an empty connected library. Temporary API
 failures become `unavailable`/degraded without deleting valid OAuth credentials.
 
-If this registration requires a client secret, provision it locally through
-Secret Service as a unique unlocked `text/plain` item with attributes
-`application=arinn-yandex-client` and `client-id=<public ID>`. Never paste the
-secret or a user access token into chat, settings, environment files or the
-repository. An absent optional application-secret item permits a public client;
-locked or ambiguous matching items fail closed. Invalid client configuration or
-approval state is projected as an unavailable source without discarding the
-journal or aborting provider registration. Missing Secret Service does not
-prevent the provider starting, but account credential persistence still requires
-it. Approval records and a stable nonsecret device ID use provider-private state;
-user tokens use Secret Service only.
+With `secret-service`, an override that requires a client secret can provision
+it locally as a unique unlocked `text/plain` item with attributes
+`application=arinn-yandex-client` and `client-id=<public ID>`. An absent optional
+application-secret item permits a public client; locked or ambiguous matching
+items fail closed. With `file`, an override is always treated as a public client
+and receives no application secret. Never paste an application secret or a user
+access token into chat, settings, environment files or the repository. Invalid
+client configuration or credential state is projected as an unavailable source
+without aborting provider registration. A stable nonsecret device ID always uses
+provider-private state; user tokens use only the selected backend.
 
 No live identity or account has been qualified in this environment. Its enforced
 network policy currently excludes Yandex OAuth, Music API and media hosts.
@@ -262,7 +277,8 @@ successful root, catalogue and playlist changes, including startup invalidation.
 Traversal and retained-record limits apply across configured roots and rescans.
 
 The common state-file helper is provider-private implementation, not a D-Bus
-contract. It is also used by the Yandex nonsecret approval checkpoint below.
+contract. It is also used by the Yandex device identity, file credentials and
+Secret Service approval checkpoint below.
 Provider registration integrates state-directory selection, settings export and
 background scan scheduling. Playlist metadata writes publish immutable views;
 only catalogue references are removed when deleting a playlist.
@@ -330,22 +346,34 @@ when a caller drops its completion future. The private API client becomes
 available only after the caller acknowledges completion; dropping that lease
 revokes in-memory access synchronously before deferred cleanup.
 
-`SecretService` stores tokens only in `org.freedesktop.secrets`. It stages each
-attempt under a fresh grant nonce; existing items are updated in their actual
-collection. A separate private atomic checkpoint contains only the committed
-nonce, never token or account data. Only a matching approved grant may restore
-after restart. Cancellation/disconnect revoke that approval before fallible
-remote cleanup; a timed-out or dropped remote write can finish later but cannot
-activate the abandoned grant. Stale nonce-specific cleanup preserves a newer
-grant. Keyring calls have deadlines, cleanup is bounded, known sessions close
-on error/drop, and no credential falls back to plaintext storage. A locked
-approved grant or application secret advertises `unlock` without prompting at
-startup. On that user action the provider asks Secret Service to unlock the
-matching items only, follows the system prompt if required, and rereads the
-approved grant. The prompt and its completion belong to the same D-Bus name
-owner. Dismissal or an unavailable prompt leaves the saved grant intact.
-Ambiguous items fail closed. Recovery verifies Music API access before
-reporting connected ([ADR-0146](../adr/0146-restore-music-connections-from-locked-credential-storage.md)).
+`FileStore` keeps OAuth credentials in the provider-private
+`oauth-credentials/state.json` file and never contacts
+`org.freedesktop.secrets`. The directory has mode 0700; the regular no-follow
+file has mode 0600 and a single hard link. Writes use an exclusive temporary
+file, atomic rename and file/directory synchronization; corrupt, unsafe or
+oversized state fails closed rather than being silently replaced.
+
+Each file attempt is first written with `approved=false`. A synchronous commit
+after the write marks that exact grant nonce approved, and only an approved grant
+can restore after restart. Cancellation and disconnect synchronously clear the
+credential state. Stale nonce-specific cleanup preserves a newer grant. File
+writes do not have a late remote completion that could activate an abandoned
+attempt.
+
+The `secret-service` backend stores tokens only in
+`org.freedesktop.secrets` and stages each attempt under a fresh grant nonce. Its
+separate private atomic checkpoint contains only the committed nonce, never a
+token or account identity. Cancellation/disconnect revoke approval before
+fallible remote cleanup, so a timed-out or dropped remote write cannot activate
+an abandoned grant. Keyring calls have deadlines, cleanup is bounded and known
+sessions close on error/drop. A locked approved grant or application secret
+advertises `unlock` without prompting at startup. The unlock action asks Secret
+Service to unlock matching items only and rereads the approved grant; dismissal
+leaves it intact. Ambiguous items fail closed
+([ADR-0146](../adr/0146-restore-music-connections-from-locked-credential-storage.md)).
+
+With either backend, recovery verifies Music API access before reporting
+connected.
 
 The provider process and connection UI are integrated. The compatibility identity
 still needs live qualification for device flow, Music API access and audio. The

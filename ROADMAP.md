@@ -262,6 +262,8 @@ Candidates: Steam provider (library, artwork, recent games), ES-DE provider, Jel
 
 **Status:** Native local/Yandex implementation and selected single-row layout B merged in [MR #710](https://github.com/LimeBeck/arinn/pull/710) on 2026-11-03. Follow-up [#771](https://github.com/LimeBeck/arinn/issues/771) implements CloudMus-compatible browser confirmation and verifies the Music API before connecting, following the owner's 2026-11-04 choice to permit the SDK registration and its embedded secret. The own Arinn registration completed OAuth but failed Music API access on the owner's TV. Compatibility does not yet establish live account/audio qualification. Parent tasks [#707](https://github.com/LimeBeck/arinn/issues/707) and [#677](https://github.com/LimeBeck/arinn/issues/677) retain that qualification. The [research](docs/architecture/music-discovery.md), [design brief](docs/design/music-design-brief.md) and [prototype](docs/design/prototypes/music/README.md) remain the design references; #700 is superseded. No provider qualification, MVP acceptance, phase status or stable Plugin API gate is changed by this entry.
 
+On 2026-12-03 the owner put new music features on hold until step 3c of the [state synchronization plan](docs/architecture/state-synchronization.md#migration-plan) lands ([ADR-0147](docs/adr/0147-one-state-synchronization-model-on-every-boundary.md)).
+
 Goal: browse and play music through one native Arinn interface, with tracks, albums, playlists and search supplied by separate providers. Opening service websites is not the intended music experience.
 
 Initial provider candidates (support is subject to feasibility checks):

@@ -6,10 +6,10 @@
 
 #pragma once
 #include "flow_trace.h"
+#include "published_state_client.h"
 #include <QHash>
 #include <QObject>
 #include <QSet>
-#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 #include <memory>
@@ -29,6 +29,9 @@ class DownloadCatalog : public QObject {
   // The summed rate of the active downloads ("32 MB/s"), or empty when
   // none reports one. The Downloads summary line shows it (handoff 12).
   Q_PROPERTY(QString rateText READ rateText NOTIFY catalogChanged)
+  // The jobs shown are the last complete snapshot; the latest read failed
+  // (ADR-0147).
+  Q_PROPERTY(bool stale READ stale NOTIFY catalogChanged)
 public:
   explicit DownloadCatalog(QObject *parent = nullptr);
   QString downloadsState() const;
@@ -36,6 +39,7 @@ public:
   bool downloading() const;
   double downloadProgress() const;
   QString rateText() const;
+  bool stale() const { return m_state->stale(); }
   // action: pause, resume, start_now or retry (the view's action names).
   Q_INVOKABLE void request(const QString &id, const QString &action);
   // {provider, local} of the first library item an imported download
@@ -47,10 +51,6 @@ signals:
   void catalogChanged();
   // Once per download per shell session, when its import completes.
   void downloadImported(const QString &message);
-
-private slots:
-  void stateChanged(const QString &provider, const QString &capability,
-                    const QString &generation, qulonglong revision);
 
 private:
   struct Row {
@@ -81,13 +81,15 @@ private:
     bool operator==(const Row &) const = default;
   };
   struct Catalog;
+  void startRead(const PublishedStateClient::Read &read);
   void readProviders(const std::shared_ptr<Catalog> &catalog,
                      const QString &token = {});
   void readDownloads(const std::shared_ptr<Catalog> &catalog, int index,
                      const QString &token = {});
   void failProvider(const std::shared_ptr<Catalog> &catalog, int index,
-                    bool unavailable);
+                    const QString &error);
   void finishCatalog(const std::shared_ptr<Catalog> &catalog, bool success);
+  void commit(const Catalog &catalog);
   void watchOperation(const QString &id, quint64 ticket, const QString &action,
                       const QString &objectPath, quint64 epoch);
   void finishCommand(const QString &id, quint64 ticket, const QString &action,
@@ -103,6 +105,7 @@ private:
   // stays silent (#441).
   QList<Row> m_publishedRows;
   QString m_publishedState;
+  bool m_publishedStale = false;
   // Presentation id → the job state when the failure was reported, and the
   // message. The message stays until the job's state changes.
   // A failed command's message, shown on its row until the download changes
@@ -122,8 +125,6 @@ private:
   };
   QHash<QString, Command> m_busy;
   quint64 m_ticket = 0;
-  // Reads in a row whose snapshot a newer StateChanged already superseded.
-  int m_superseded = 0;
   // Read timing for diagnostics (ADR-0093): a read is reported when it
   // changes the state the screen shows or fails, not on every poll.
   void traceRead();
@@ -133,8 +134,5 @@ private:
   // seen imported, and which downloads were already announced.
   QHash<QString, bool> m_imported;
   QSet<QString> m_announced;
-  bool m_connected = false, m_loaded = false, m_error = false,
-       m_unreachable = false, m_refreshing = false, m_dirty = false;
-  quint64 m_epoch = 0;
-  QTimer m_timer;
+  PublishedStateClient *m_state;
 };

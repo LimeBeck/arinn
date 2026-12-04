@@ -283,9 +283,18 @@ set_tests_properties(external-keyboard-x11 PROPERTIES
     ENVIRONMENT "ARINN_TEST_XVFB=1;QT_QUICK_BACKEND=software"
     SKIP_RETURN_CODE 77)
 
+qt_add_library(arinn-published-state STATIC published_state_client.cpp
+    published_state_client.h)
+target_link_libraries(arinn-published-state PUBLIC Qt6::DBus)
+target_include_directories(arinn-published-state PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+qt_add_executable(arinn-published-state-test published_state_client_test.cpp)
+target_link_libraries(arinn-published-state-test PRIVATE arinn-published-state Qt6::Test)
+add_test(NAME published-state COMMAND dbus-run-session -- $<TARGET_FILE:arinn-published-state-test>)
+
 foreach(target arinn-shell arinn-shell-test arinn-session-lifecycle-test
     arinn-browser-catalog-test arinn-media-catalog-test arinn-library-catalog-test
     arinn-quick-menu-test arinn-launch-screen-test arinn-external-keyboard-test)
+    target_link_libraries(${target} PRIVATE arinn-published-state)
     target_sources(${target} PRIVATE activity_background.cpp activity_background.h music_catalog.cpp music_catalog.h music_room.cpp music_room.h)
     target_link_libraries(${target} PRIVATE arinn-background-frame-gate)
     target_sources(${target} PRIVATE browse_catalog.cpp browse_catalog.h
@@ -305,6 +314,7 @@ qt_add_executable(arinn-download-catalog-test download_catalog_test.cpp
     download_catalog.cpp download_catalog.h)
 target_link_libraries(arinn-download-catalog-test PRIVATE Qt6::DBus Qt6::Qml Qt6::Test)
 target_sources(arinn-download-catalog-test PRIVATE localization_manager.cpp localization_manager.h)
+target_link_libraries(arinn-download-catalog-test PRIVATE arinn-published-state)
 add_test(NAME download-catalog COMMAND dbus-run-session -- $<TARGET_FILE:arinn-download-catalog-test>)
 qt_add_executable(arinn-system-status-test system_status_test.cpp
     system_status.cpp system_status.h)

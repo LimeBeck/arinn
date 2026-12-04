@@ -7,6 +7,7 @@
 #include "provider_text_client.h"
 #include <QLocale>
 #include <QDeadlineTimer>
+#include <QTimer>
 #include <QUuid>
 #include <QtDBus>
 #include <QtQml>
@@ -19,7 +20,6 @@ constexpr auto path = "/org/arinn/Daemon1";
 constexpr auto interface = "org.arinn.Downloads1";
 constexpr auto downloadPage = "(sta(ssstbttxbdasssa(ss)sa(sss))s)";
 constexpr int operationWaitMs = 31000;
-constexpr int fallbackPollMs = 30000;
 // Ids are opaque and may contain any separator, so the provider id is
 // length-prefixed: (a, "b\nc") and ("a\nb", c) stay distinct (review of #310).
 QString presentationId(const QString &provider, const QString &local) {
@@ -195,7 +195,7 @@ Q_COREAPP_STARTUP_FUNCTION(registerDownloadCatalog)
 } // namespace
 
 struct DownloadCatalog::Catalog {
-  quint64 epoch = 0;
+  PublishedStateClient::Read read;
   QString snapshot;
   bool sawDownload = false;
   QVariantList providers;
@@ -205,43 +205,49 @@ struct DownloadCatalog::Catalog {
   int pages = 0;
   int failed = 0;
   int unavailable = 0;
+  // Provider id → generation of each provider whose read failed, and the
+  // last failure's error code.
+  QHash<QString, QString> failedProviders;
+  QString error;
   QString pageGeneration;
   quint64 pageRevision = 0;
 };
 
-DownloadCatalog::DownloadCatalog(QObject *parent) : QObject(parent) {
+DownloadCatalog::DownloadCatalog(QObject *parent)
+    : QObject(parent),
+      m_state(new PublishedStateClient(
+          service, [this](const auto &read) { startRead(read); }, this)) {
   new LanguageChangeObserver(this, [this] { publish(); });
   ProviderTextClient::instance()->observe(this, [this] { publish(); });
-  auto bus = QDBusConnection::sessionBus();
-  bus.connect(service, path, service, "ProvidersChanged", this, SLOT(refresh()));
-  bus.connect(service, path, service, "StateChanged", this,
-              SLOT(stateChanged(QString, QString, QString, qulonglong)));
-  auto watcher = new QDBusServiceWatcher(
-      service, bus, QDBusServiceWatcher::WatchForOwnerChange, this);
-  connect(watcher, &QDBusServiceWatcher::serviceOwnerChanged, this,
-          [this](const QString &, const QString &, const QString &) {
-            ++m_epoch;
-            m_connected = false;
-            m_loaded = false;
-            m_error = false;
-            m_unreachable = false;
-            m_rows.clear();
-            m_busy.clear();
-            m_failures.clear();
-            publish();
-            refresh();
-          });
-  m_timer.setInterval(fallbackPollMs);
-  connect(&m_timer, &QTimer::timeout, this, &DownloadCatalog::refresh);
-  m_timer.start();
-  refresh();
+  m_state->subscribe(path, service, QStringLiteral("ProvidersChanged"));
+  m_state->subscribe(path, service, QStringLiteral("StateChanged"),
+                     [](const QDBusMessage &message) {
+                       return message.arguments().value(1).toString() ==
+                              QLatin1String("download");
+                     });
+  connect(m_state, &PublishedStateClient::reset, this, [this] {
+    m_rows.clear();
+    m_busy.clear();
+    m_failures.clear();
+    publish();
+  });
+  connect(m_state, &PublishedStateClient::completed, this, [this] {
+    publish();
+    traceRead();
+  });
+  m_state->refresh();
 }
 
 void DownloadCatalog::traceRead() {
   const auto state = downloadsState();
-  const char *outcome = state == QLatin1String("unavailable") ? "Unavailable"
-                        : state == QLatin1String("error")     ? "failed"
-                                                              : "ok";
+  const auto unavailable =
+      m_state->state() == PublishedStateClient::State::Unavailable ||
+      (m_state->stale() && m_state->error() == QLatin1String("Unavailable"));
+  const char *outcome =
+      unavailable ? "Unavailable"
+      : m_state->state() == PublishedStateClient::State::Error || m_state->stale()
+          ? "failed"
+          : "ok";
   if (state == m_tracedState && std::strcmp(outcome, "ok") == 0)
     m_readFlow.discard();
   else
@@ -250,21 +256,19 @@ void DownloadCatalog::traceRead() {
 }
 
 QString DownloadCatalog::downloadsState() const {
-  if (!m_loaded)
+  switch (m_state->state()) {
+  case PublishedStateClient::State::Loading:
     return QStringLiteral("loading");
-  if (!m_connected || m_unreachable)
+  case PublishedStateClient::State::Unavailable:
     return QStringLiteral("unavailable");
-  if (m_error)
+  case PublishedStateClient::State::Error:
     return QStringLiteral("error");
+  case PublishedStateClient::State::Ready:
+    break;
+  }
   if (m_jobs.isEmpty())
     return QStringLiteral("empty");
   return QStringLiteral("populated");
-}
-
-void DownloadCatalog::stateChanged(const QString &, const QString &capability,
-                                   const QString &, qulonglong) {
-  if (capability == QLatin1String("download"))
-    refresh();
 }
 
 // The Download invariants (crates/arinn-protocol/src/download.rs).
@@ -365,7 +369,8 @@ void DownloadCatalog::publish() {
   }
   // A reload follows every ProvidersChanged. Announcing unchanged jobs makes
   // every view bound to them rebuild (#441).
-  const auto changed = jobs != m_jobs || m_rows != m_publishedRows;
+  const auto changed = jobs != m_jobs || m_rows != m_publishedRows ||
+                       stale() != m_publishedStale;
   m_jobs = jobs;
   if (!changed && downloadsState() == m_publishedState)
     return;
@@ -374,6 +379,7 @@ void DownloadCatalog::publish() {
   m_publishedRows = m_rows;
   m_publishedRows.detach();
   m_publishedState = downloadsState();
+  m_publishedStale = stale();
   emit catalogChanged();
 }
 
@@ -420,46 +426,26 @@ double DownloadCatalog::downloadProgress() const {
     return static_cast<double>(done) / static_cast<double>(total);
   return known ? sum / known : -1.0;
 }
-void DownloadCatalog::refresh() {
-  if (m_refreshing) {
-    m_dirty = true;
-    return;
-  }
-  m_refreshing = true;
-  m_dirty = false;
+void DownloadCatalog::refresh() { m_state->refresh(); }
+
+void DownloadCatalog::startRead(const PublishedStateClient::Read &read) {
   if (!m_readFlow.active())
     m_readFlow.start("downloads.read");
-  const auto epoch = m_epoch;
   auto pending = new QDBusPendingCallWatcher(
       QDBusConnection::sessionBus().asyncCall(
           QDBusMessage::createMethodCall(service, path, service, "Status"), 3000),
       this);
   connect(pending, &QDBusPendingCallWatcher::finished, this,
-          [this, epoch](auto *call) {
+          [this, read](auto *call) {
             const auto reply = call->reply();
             call->deleteLater();
-            if (epoch != m_epoch) {
-              m_refreshing = false;
-              refresh();
-              return;
-            }
             if (reply.type() == QDBusMessage::ErrorMessage ||
                 reply.arguments().isEmpty()) {
-              m_refreshing = false;
-              m_connected = false;
-              m_loaded = true;
-              m_error = false;
-              m_unreachable = false;
-              m_rows.clear();
-              publish();
-              traceRead();
-              if (m_dirty)
-                refresh();
+              m_state->failed(read, QStringLiteral("Unavailable"));
               return;
             }
-            m_connected = true;
             auto catalog = std::make_shared<Catalog>();
-            catalog->epoch = epoch;
+            catalog->read = read;
             readProviders(catalog);
           });
 }
@@ -480,9 +466,11 @@ void DownloadCatalog::readProviders(const std::shared_ptr<Catalog> &catalog,
       [this, catalog](auto *call) {
         const auto reply = call->reply();
         call->deleteLater();
-        if (catalog->epoch != m_epoch ||
+        if (!m_state->current(catalog->read) ||
             reply.type() == QDBusMessage::ErrorMessage ||
             reply.signature() != "(sa(sssssoasssststttt)s)") {
+          if (reply.type() == QDBusMessage::ErrorMessage)
+            catalog->error = errorCode(reply);
           finishCatalog(catalog, false);
           return;
         }
@@ -543,10 +531,15 @@ void DownloadCatalog::readProviders(const std::shared_ptr<Catalog> &catalog,
 }
 
 void DownloadCatalog::failProvider(const std::shared_ptr<Catalog> &catalog,
-                                   int index, bool unavailable) {
+                                   int index, const QString &error) {
   ++catalog->failed;
-  if (unavailable)
+  if (error == QLatin1String("Unavailable"))
     ++catalog->unavailable;
+  const auto provider = catalog->providers.at(index).toMap();
+  catalog->failedProviders.insert(
+      provider.value(QStringLiteral("id")).toString(),
+      provider.value(QStringLiteral("generation")).toString());
+  catalog->error = error;
   catalog->rows.resize(catalog->providerStart);
   catalog->tokens.clear();
   readDownloads(catalog, index + 1);
@@ -554,7 +547,7 @@ void DownloadCatalog::failProvider(const std::shared_ptr<Catalog> &catalog,
 
 void DownloadCatalog::readDownloads(const std::shared_ptr<Catalog> &catalog,
                                     int index, const QString &token) {
-  if (catalog->epoch != m_epoch) {
+  if (!m_state->current(catalog->read)) {
     finishCatalog(catalog, false);
     return;
   }
@@ -563,7 +556,7 @@ void DownloadCatalog::readDownloads(const std::shared_ptr<Catalog> &catalog,
     return;
   }
   if (++catalog->pages > 1024 || catalog->tokens.contains(token)) {
-    failProvider(catalog, index, false);
+    failProvider(catalog, index, QStringLiteral("Internal"));
     return;
   }
   catalog->tokens.insert(token);
@@ -584,17 +577,16 @@ void DownloadCatalog::readDownloads(const std::shared_ptr<Catalog> &catalog,
       [this, catalog, provider, index, token](auto *call) {
         const auto reply = call->reply();
         call->deleteLater();
-        if (catalog->epoch != m_epoch) {
+        if (!m_state->current(catalog->read)) {
           finishCatalog(catalog, false);
           return;
         }
         if (reply.type() == QDBusMessage::ErrorMessage) {
-          failProvider(catalog, index,
-                       errorCode(reply) == QLatin1String("Unavailable"));
+          failProvider(catalog, index, errorCode(reply));
           return;
         }
         if (reply.arguments().isEmpty() || reply.signature() != downloadPage) {
-          failProvider(catalog, index, false);
+          failProvider(catalog, index, QStringLiteral("Internal"));
           return;
         }
         const auto arg = qvariant_cast<QDBusArgument>(reply.arguments().at(0));
@@ -607,7 +599,7 @@ void DownloadCatalog::readDownloads(const std::shared_ptr<Catalog> &catalog,
             revision == 0 ||
             (!token.isEmpty() && (generation != catalog->pageGeneration ||
                                   revision != catalog->pageRevision))) {
-          failProvider(catalog, index, false);
+          failProvider(catalog, index, QStringLiteral("Internal"));
           return;
         }
         catalog->pageGeneration = generation;
@@ -625,7 +617,7 @@ void DownloadCatalog::readDownloads(const std::shared_ptr<Catalog> &catalog,
         while (!arg.atEnd()) {
           // A page holds at most MAX_PAGE_ENTRIES rows (ADR-0020).
           if (++entries > maxPageEntries) {
-            failProvider(catalog, index, false);
+            failProvider(catalog, index, QStringLiteral("Internal"));
             return;
           }
           Row row;
@@ -709,14 +701,14 @@ void DownloadCatalog::readDownloads(const std::shared_ptr<Catalog> &catalog,
           row.eta = eta;
           if (encoded.at > maxBodyBytes || !outputTitlesValid ||
               !validRow(row, outputs, refs, refsValid)) {
-            failProvider(catalog, index, false);
+            failProvider(catalog, index, QStringLiteral("Internal"));
             return;
           }
           row.rate = rate;
           row.id = presentationId(providerId, row.localId);
           for (const auto &kept : std::as_const(catalog->rows)) {
             if (kept.id == row.id) {
-              failProvider(catalog, index, false);
+              failProvider(catalog, index, QStringLiteral("Internal"));
               return;
             }
           }
@@ -728,7 +720,7 @@ void DownloadCatalog::readDownloads(const std::shared_ptr<Catalog> &catalog,
         // A continuation token is an id (validation::id).
         encoded.string(next);
         if ((!next.isEmpty() && !wireId(next)) || encoded.at > maxBodyBytes) {
-          failProvider(catalog, index, false);
+          failProvider(catalog, index, QStringLiteral("Internal"));
           return;
         }
         if (!next.isEmpty())
@@ -742,22 +734,11 @@ void DownloadCatalog::readDownloads(const std::shared_ptr<Catalog> &catalog,
 
 void DownloadCatalog::finishCatalog(const std::shared_ptr<Catalog> &catalog,
                                     bool success) {
-  m_refreshing = false;
-  if (catalog->epoch != m_epoch) {
-    refresh();
+  const auto &read = catalog->read;
+  if (!success) {
+    m_state->failed(read, catalog->error);
     return;
   }
-  // A StateChanged arrived during this read: its snapshot is already stale.
-  // Read again instead of publishing it, a few times at most so a busy
-  // queue still updates the screen.
-  if (m_dirty && m_superseded < 3) {
-    ++m_superseded;
-    QTimer::singleShot(0, this, &DownloadCatalog::refresh);
-    return;
-  }
-  m_superseded = 0;
-  m_loaded = true;
-  m_connected = true;
   const auto everyProviderFailed =
       !catalog->providers.isEmpty() &&
       catalog->failed >= catalog->providers.size();
@@ -767,49 +748,60 @@ void DownloadCatalog::finishCatalog(const std::shared_ptr<Catalog> &catalog,
   for (const auto &provider : std::as_const(catalog->providers))
     if (!provider.toMap().value(QStringLiteral("backendUnavailable")).toBool())
       everyBackendDown = false;
-  if (!success) {
-    m_error = true;
-    m_unreachable = false;
-    m_rows.clear();
-  } else if (catalog->providers.isEmpty() ||
-             (everyBackendDown && catalog->rows.isEmpty()) ||
-             (everyProviderFailed &&
-              catalog->unavailable >= catalog->providers.size())) {
+  if (catalog->providers.isEmpty() ||
+      (everyBackendDown && catalog->rows.isEmpty() && catalog->failed == 0)) {
     // No download service, or none that can answer: service unavailable.
-    m_error = false;
-    m_unreachable = true;
-    m_rows.clear();
+    m_state->absent(read, [this] { m_rows.clear(); });
   } else if (everyProviderFailed) {
-    m_error = true;
-    m_unreachable = false;
-    m_rows.clear();
+    m_state->failed(read, catalog->unavailable >= catalog->providers.size()
+                              ? QStringLiteral("Unavailable")
+                              : catalog->error);
   } else {
-    m_error = false;
-    m_unreachable = false;
-    m_rows = catalog->rows;
-    // A failure message lasts until its download changes state; a command
-    // for another provider generation no longer describes this row.
-    for (auto it = m_failures.begin(); it != m_failures.end();) {
-      const auto *row = findId(it.key());
-      if (!row || row->state != it.value().state ||
-          row->generation != it.value().generation)
-        it = m_failures.erase(it);
-      else
-        ++it;
-    }
-    for (auto it = m_busy.begin(); it != m_busy.end();) {
-      const auto *row = findId(it.key());
-      if (!row || row->generation != it.value().generation)
-        it = m_busy.erase(it);
-      else
-        ++it;
-    }
-    announceImports();
+    m_state->snapshot(read, [this, catalog] { commit(*catalog); },
+                      catalog->failed > 0 ? catalog->error : QString());
   }
-  publish();
-  traceRead();
-  if (m_dirty)
-    QTimer::singleShot(0, this, &DownloadCatalog::refresh);
+}
+
+// A provider whose read failed keeps its rows from the last snapshot while
+// its generation is unchanged; a partial read never erases them (ADR-0147).
+void DownloadCatalog::commit(const Catalog &catalog) {
+  QList<Row> rows;
+  for (const auto &value : catalog.providers) {
+    const auto provider = value.toMap();
+    const auto id = provider.value(QStringLiteral("id")).toString();
+    const auto failed = catalog.failedProviders.constFind(id);
+    if (failed == catalog.failedProviders.cend()) {
+      for (const auto &row : catalog.rows)
+        if (row.providerId == id)
+          rows.append(row);
+      continue;
+    }
+    for (auto row : std::as_const(m_rows))
+      if (row.providerId == id && row.generation == failed.value()) {
+        row.backendUnavailable =
+            provider.value(QStringLiteral("backendUnavailable")).toBool();
+        rows.append(row);
+      }
+  }
+  m_rows = rows;
+  // A failure message lasts until its download changes state; a command
+  // for another provider generation no longer describes this row.
+  for (auto it = m_failures.begin(); it != m_failures.end();) {
+    const auto *row = findId(it.key());
+    if (!row || row->state != it.value().state ||
+        row->generation != it.value().generation)
+      it = m_failures.erase(it);
+    else
+      ++it;
+  }
+  for (auto it = m_busy.begin(); it != m_busy.end();) {
+    const auto *row = findId(it.key());
+    if (!row || row->generation != it.value().generation)
+      it = m_busy.erase(it);
+    else
+      ++it;
+  }
+  announceImports();
 }
 
 void DownloadCatalog::announceImports() {
@@ -841,7 +833,7 @@ void DownloadCatalog::request(const QString &id, const QString &action) {
   if (!row || !name || m_busy.contains(id) || row->backendUnavailable ||
       !row->actions.contains(wireAction(action)))
     return;
-  const auto epoch = m_epoch;
+  const auto epoch = m_state->epoch();
   const auto ticket = ++m_ticket;
   m_failures.remove(id);
   m_busy.insert(id, {ticket, row->generation});
@@ -855,7 +847,7 @@ void DownloadCatalog::request(const QString &id, const QString &action) {
           [this, id, ticket, action, epoch](auto *call) {
             const auto reply = call->reply();
             call->deleteLater();
-            if (epoch != m_epoch)
+            if (epoch != m_state->epoch())
               return;
             if (reply.type() == QDBusMessage::ErrorMessage ||
                 reply.signature() != "o" || reply.arguments().isEmpty()) {
@@ -881,7 +873,7 @@ void DownloadCatalog::watchOperation(const QString &id, quint64 ticket,
   connect(timer, &QTimer::timeout, this,
           [this, timer, id, ticket, action, objectPath, epoch, deadline] {
             timer->stop();
-            if (epoch != m_epoch) {
+            if (epoch != m_state->epoch()) {
               timer->deleteLater();
               return;
             }
@@ -898,7 +890,7 @@ void DownloadCatalog::watchOperation(const QString &id, quint64 ticket,
                     [this, timer, id, ticket, action, epoch](auto *call) {
                       const auto reply = call->reply();
                       call->deleteLater();
-                      if (epoch != m_epoch) {
+                      if (epoch != m_state->epoch()) {
                         timer->deleteLater();
                         return;
                       }

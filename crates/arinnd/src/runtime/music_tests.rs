@@ -35,6 +35,7 @@ struct Script {
     delay: Option<(String, Duration)>,
     fail: Option<(String, ErrorCode)>,
     fail_state: bool,
+    reads: usize,
     receipts: std::collections::HashMap<(String, String), String>,
 }
 #[derive(Clone, Default)]
@@ -67,7 +68,8 @@ impl Fake {
 #[zbus::interface(name = "org.arinn.MusicProvider1")]
 impl Fake {
     async fn get_state(&self, _generation: &str) -> production::Result<String> {
-        let script = self.0.lock().unwrap();
+        let mut script = self.0.lock().unwrap();
+        script.reads += 1;
         if script.fail_state {
             return Err(ErrorCode::Unavailable.into());
         }
@@ -131,6 +133,12 @@ impl Fake {
         script.receipts.insert(key, receipt.clone());
         Ok(receipt)
     }
+    #[zbus(signal)]
+    async fn state_changed(
+        emitter: &SignalEmitter<'_>,
+        generation: &str,
+        revision: u64,
+    ) -> zbus::Result<()>;
 }
 
 struct Fixture {
@@ -596,6 +604,78 @@ async fn music_poll_failure_and_recovery_are_announced() {
         .expect("recovery must be announced")
         .unwrap()
         .unwrap();
+    watcher.abort();
+    let _ = watcher.await;
+}
+
+/// SY-02: the daemon reads a music provider as soon as it signals a new
+/// revision and announces it with `Daemon1.StateChanged` for `music`. The
+/// poll period is long here, so only the provider signal can explain a
+/// prompt read. A signal at a known revision is not read again.
+#[tokio::test]
+async fn a_signalled_music_change_is_read_at_once_and_announced() {
+    use arinn_protocol::production::ProductionDaemonProxy;
+    let a = Fake::playing("session");
+    let f = Fixture::new(a.clone(), Fake::default()).await;
+    let daemon = ProductionDaemonProxy::new(&f.client).await.unwrap();
+    let mut changes = daemon.receive_state_changed().await.unwrap();
+    let owner = f._providers[0].unique_name().unwrap().to_string();
+    let reads = a.0.lock().unwrap().reads;
+    let watcher = {
+        let core = f.core.clone();
+        let generation = f.generation.clone();
+        tokio::spawn(async move {
+            core.watch_music_with_period("a".into(), owner, generation, Duration::from_secs(600))
+                .await
+        })
+    };
+    macro_rules! next_signal {
+        ($least:expr) => {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let signal = changes.next().await.unwrap();
+                    let args = signal.args().unwrap();
+                    if args.provider_id == "a"
+                        && args.capability == "music"
+                        && args.revision >= $least
+                    {
+                        return (args.generation.to_string(), args.revision);
+                    }
+                }
+            })
+            .await
+        };
+    }
+    // The watcher subscribes before its first read; once that read is done,
+    // only the provider signal can bring the next change before the poll.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while a.0.lock().unwrap().reads == reads {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the first read");
+    a.set("session", "paused");
+    let revision = a.0.lock().unwrap().state.revision;
+    let emitter = SignalEmitter::new(&f._providers[0], production::PROVIDER_PATH).unwrap();
+    Fake::state_changed(&emitter, &f.generation, revision)
+        .await
+        .unwrap();
+    let (generation, announced) = next_signal!(revision).expect("the change is announced");
+    assert_eq!(
+        (generation.as_str(), announced),
+        (f.generation.as_str(), revision)
+    );
+    let active = f.active().await.unwrap();
+    assert_eq!(active.state.playback, "paused");
+    assert_eq!(active.state.revision, revision);
+    Fake::state_changed(&emitter, &f.generation, revision)
+        .await
+        .unwrap();
+    assert!(
+        next_signal!(revision).is_err(),
+        "a known revision is not announced again"
+    );
     watcher.abort();
     let _ = watcher.await;
 }

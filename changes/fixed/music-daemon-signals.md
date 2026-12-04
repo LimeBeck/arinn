@@ -1,0 +1,1 @@
+- The daemon reads a music provider as soon as it signals a change and announces each new music revision with `Daemon1.StateChanged`, instead of discovering changes only through its one-second poll ([state synchronization](docs/architecture/state-synchronization.md), [ADR-0147](docs/adr/0147-one-state-synchronization-model-on-every-boundary.md)).

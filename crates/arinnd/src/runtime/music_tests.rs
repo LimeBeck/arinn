@@ -35,6 +35,7 @@ struct Script {
     delay: Option<(String, Duration)>,
     fail: Option<(String, ErrorCode)>,
     fail_state: bool,
+    reads: usize,
     receipts: std::collections::HashMap<(String, String), String>,
 }
 #[derive(Clone, Default)]
@@ -67,7 +68,8 @@ impl Fake {
 #[zbus::interface(name = "org.arinn.MusicProvider1")]
 impl Fake {
     async fn get_state(&self, _generation: &str) -> production::Result<String> {
-        let script = self.0.lock().unwrap();
+        let mut script = self.0.lock().unwrap();
+        script.reads += 1;
         if script.fail_state {
             return Err(ErrorCode::Unavailable.into());
         }
@@ -618,6 +620,7 @@ async fn a_signalled_music_change_is_read_at_once_and_announced() {
     let daemon = ProductionDaemonProxy::new(&f.client).await.unwrap();
     let mut changes = daemon.receive_state_changed().await.unwrap();
     let owner = f._providers[0].unique_name().unwrap().to_string();
+    let reads = a.0.lock().unwrap().reads;
     let watcher = {
         let core = f.core.clone();
         let generation = f.generation.clone();
@@ -643,10 +646,10 @@ async fn a_signalled_music_change_is_read_at_once_and_announced() {
             .await
         };
     }
-    // The first read settles the known revision; it may announce it too.
-    let initial = a.0.lock().unwrap().state.revision;
+    // The watcher subscribes before its first read; once that read is done,
+    // only the provider signal can bring the next change before the poll.
     tokio::time::timeout(Duration::from_secs(5), async {
-        while f.core.state.lock().await.providers["a"].info.revision != initial {
+        while a.0.lock().unwrap().reads == reads {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })

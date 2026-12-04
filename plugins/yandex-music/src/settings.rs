@@ -64,15 +64,13 @@ pub(crate) fn credential_storage(
     }
 }
 
-fn check_storage_restart(
+fn plan(
     current: CredentialStorage,
     values: &Map<String, Value>,
-) -> Result<(), ErrorCode> {
-    if credential_storage(values)? == current {
-        Ok(())
-    } else {
-        Err(ErrorCode::Unsupported)
-    }
+) -> Result<(usize, bool), ErrorCode> {
+    let prefetch = count(values)?;
+    let restart = credential_storage(values)? != current;
+    Ok((prefetch, restart))
 }
 
 fn translations() -> Translations {
@@ -120,8 +118,13 @@ impl SettingsHandler for Settings {
         values: Map<String, Value>,
     ) -> Pin<Box<dyn Future<Output = Result<(), ErrorCode>> + Send + '_>> {
         Box::pin(async move {
-            check_storage_restart(self.credential_storage, &values)?;
-            self.runtime.set_prefetch_tracks(count(&values)?).await
+            let (prefetch, restart) = plan(self.credential_storage, &values)?;
+            self.runtime.set_prefetch_tracks(prefetch).await?;
+            if restart {
+                Err(ErrorCode::Unsupported)
+            } else {
+                Ok(())
+            }
         })
     }
 }
@@ -194,19 +197,30 @@ mod tests {
     }
 
     #[test]
-    fn a_storage_change_requires_restart_but_other_changes_do_not() {
-        let values =
-            |storage: &str| Map::from_iter([("credential_storage".into(), json!(storage))]);
+    fn a_storage_change_requires_restart_but_live_settings_still_apply() {
+        let values = |storage: &str| {
+            Map::from_iter([
+                ("credential_storage".into(), json!(storage)),
+                ("prefetch_tracks".into(), json!(3)),
+            ])
+        };
         assert_eq!(
-            check_storage_restart(CredentialStorage::File, &values("secret-service")),
-            Err(ErrorCode::Unsupported)
+            plan(CredentialStorage::File, &values("secret-service")),
+            Ok((3, true))
         );
         assert_eq!(
-            check_storage_restart(CredentialStorage::SecretService, &values("secret-service")),
-            Ok(())
+            plan(CredentialStorage::SecretService, &values("secret-service")),
+            Ok((3, false))
         );
         assert_eq!(
-            check_storage_restart(CredentialStorage::File, &values("invalid")),
+            plan(CredentialStorage::File, &values("invalid")),
+            Err(ErrorCode::InvalidArgument)
+        );
+        assert_eq!(
+            plan(
+                CredentialStorage::File,
+                &Map::from_iter([("credential_storage".into(), json!("file"))])
+            ),
             Err(ErrorCode::InvalidArgument)
         );
     }

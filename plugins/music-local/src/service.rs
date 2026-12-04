@@ -7,7 +7,9 @@ use crate::{
     probe::Ffprobe,
 };
 use arinn_music_common::{
-    Track, paths,
+    Track,
+    changes::Changes,
+    paths,
     playback::{Playback, Resolver, entity},
     player::{Player, Source},
 };
@@ -72,7 +74,7 @@ pub struct Local {
     /// The SDK's publisher, whose revision station texts are bound to.
     publisher: std::sync::OnceLock<MusicPublisher>,
     /// Told about every change of the published state (ADR-0147).
-    changes: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
+    changes: Changes,
     shutdown: Arc<AtomicBool>,
     assets: Arc<tokio::sync::Semaphore>,
     /// The library station's next tracks: the library shuffled, dealt in
@@ -156,7 +158,7 @@ impl Local {
             playback,
             scanning: AtomicBool::new(false),
             publisher: std::sync::OnceLock::new(),
-            changes: std::sync::OnceLock::new(),
+            changes: Changes::default(),
             shutdown: Arc::new(AtomicBool::new(false)),
             assets: Arc::new(tokio::sync::Semaphore::new(2)),
             deck: tokio::sync::Mutex::new(Vec::new()),
@@ -441,12 +443,7 @@ impl Local {
         }
     }
     fn changed(&self) {
-        if let Some(changes) = self.changes.get() {
-            changes();
-        }
-    }
-    fn on_change(&self, changes: impl Fn() + Send + Sync + 'static) {
-        let _ = self.changes.set(Arc::new(changes));
+        self.changes.notify();
     }
     async fn playlist(&self, command: &Command) -> Result<(), ErrorCode> {
         let tracks = if command.action == "save_playlist" {
@@ -464,7 +461,7 @@ impl Local {
         let id = command.entity.clone();
         let action = command.action.clone();
         let published = self.view.clone();
-        let changes = self.changes.get().cloned();
+        let changes = self.changes.clone();
         tokio::spawn(async move {
             let view = tokio::task::spawn_blocking(move || {
                 let mut library = library.try_lock().map_err(|_| ErrorCode::Unavailable)?;
@@ -491,9 +488,7 @@ impl Local {
             if view.revision >= current.revision {
                 *current = view;
                 drop(current);
-                if let Some(changes) = changes {
-                    changes();
-                }
+                changes.notify();
             }
             Ok(())
         })
@@ -554,8 +549,7 @@ impl std::ops::Deref for LocalService {
 impl MusicHandler for LocalService {
     fn attach(&self, publisher: MusicPublisher) {
         self.playback.attach(publisher.clone());
-        let notify = publisher.clone();
-        self.on_change(move || notify.notify());
+        self.changes.attach(publisher.clone());
         let _ = self.publisher.set(publisher);
     }
     fn supports_assets(&self) -> bool {
@@ -1149,7 +1143,7 @@ mod tests {
         .unwrap();
         let changes = Arc::new(AtomicUsize::new(0));
         let counted = changes.clone();
-        local.on_change(move || {
+        local.changes.on_change(move || {
             counted.fetch_add(1, Ordering::SeqCst);
         });
         local.rescan();

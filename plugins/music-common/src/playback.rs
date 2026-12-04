@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Arinn contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::changes::{Changes, Tracked};
 use crate::{
     Track,
     player::{Player, Source},
@@ -107,36 +108,8 @@ pub struct Playback {
     load_changes: tokio::sync::watch::Sender<u64>,
     prefetch_limit: Arc<tokio::sync::Semaphore>,
     events: tokio::sync::broadcast::Sender<PlaybackEvent>,
-    changes: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
-}
-/// The playback data, locked. A mutable access tells the provider's
-/// publisher when the lock is released, so every change is published
-/// (ADR-0147); the SDK ignores reads that show no change.
-struct Locked<'a> {
-    data: tokio::sync::MutexGuard<'a, Data>,
-    changes: &'a std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
-    changed: bool,
-}
-impl std::ops::Deref for Locked<'_> {
-    type Target = Data;
-    fn deref(&self) -> &Data {
-        &self.data
-    }
-}
-impl std::ops::DerefMut for Locked<'_> {
-    fn deref_mut(&mut self) -> &mut Data {
-        self.changed = true;
-        &mut self.data
-    }
-}
-impl Drop for Locked<'_> {
-    fn drop(&mut self) {
-        if self.changed
-            && let Some(changes) = self.changes.get()
-        {
-            changes();
-        }
-    }
+    /// Every mutable access to `data` notifies it (ADR-0147).
+    changes: Changes,
 }
 impl Playback {
     pub fn new(player: Player, resolver: Arc<dyn Resolver>) -> Arc<Self> {
@@ -172,7 +145,7 @@ impl Playback {
             load_changes: tokio::sync::watch::channel(0).0,
             prefetch_limit: Arc::new(tokio::sync::Semaphore::new(1)),
             events: tokio::sync::broadcast::channel(128).0,
-            changes: std::sync::OnceLock::new(),
+            changes: Changes::default(),
         });
         let weak = Arc::downgrade(&this);
         tokio::spawn(async move {
@@ -182,17 +155,10 @@ impl Playback {
     }
     /// The provider's publisher; set once, from `MusicHandler::attach`.
     pub fn attach(&self, publisher: MusicPublisher) {
-        self.on_change(move || publisher.notify());
+        self.changes.attach(publisher);
     }
-    fn on_change(&self, changes: impl Fn() + Send + Sync + 'static) {
-        let _ = self.changes.set(Box::new(changes));
-    }
-    async fn lock(&self) -> Locked<'_> {
-        Locked {
-            data: self.data.lock().await,
-            changes: &self.changes,
-            changed: false,
-        }
+    async fn lock(&self) -> Tracked<'_, Data> {
+        self.changes.lock(&self.data).await
     }
     pub async fn state(&self) -> State {
         let d = self.lock().await;
@@ -2718,7 +2684,7 @@ for line in stream:
         );
         let changes = Arc::new(AtomicUsize::new(0));
         let counted = changes.clone();
-        playback.on_change(move || {
+        playback.changes.on_change(move || {
             counted.fetch_add(1, Ordering::SeqCst);
         });
         playback

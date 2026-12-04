@@ -121,10 +121,11 @@ Measured on the development machine before step 1 and after steps 3 and 6, recor
 - **Contract slot contention.** Three contract steps compete with other contract work, notably the open music task [#707](https://github.com/LimeBeck/arinn/issues/707). Folding step 3a into #707 or running it right after is a scheduling decision.
 - **Platform behaviour.** Confirmed activation can turn today's silent focus failures into visible `Timeout` errors. That is intended, but the shell must present them.
 
-## Owner decisions needed
+## Owner decisions
 
-The owner accepted ADR-0147 on 2026-12-02. Still open:
+The owner accepted ADR-0147 on 2026-12-02 and decided the remaining questions on 2026-12-03:
 
-1. Priority relative to post-MVP music features. Recommendation: no new music features until step 3c lands, because music changes are frequent and its path has the most gaps (SY-01 to SY-03, SY-08, SY-09).
-2. How step 3a relates to #707: inside it, or right after it.
-3. Permission for operator tests when step 6 is ready.
+1. Priority relative to post-MVP music features: no new music features until step 3c lands.
+2. Step 3a is a separate pull request right after [#707](https://github.com/LimeBeck/arinn/issues/707), not part of it.
+3. Operator tests for step 6 are permitted.
+4. The remaining catalogues of step 2 start after the `DownloadCatalog` migration that introduces `PublishedStateClient` is merged, one catalogue per pull request.

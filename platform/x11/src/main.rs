@@ -579,7 +579,9 @@ struct Activation {
 }
 /// The outcome of a waiting activation after a published refresh, if it has
 /// one: observed active in that snapshot or by the window watch before it,
-/// gone, or out of time. An activation the watch saw only after the refresh
+/// gone, or out of time. A window gone from the snapshot is `NotFound` even
+/// if the watch saw it active, because no committed inventory may show the
+/// activation. An activation the watch saw only after the refresh
 /// (`seen_now`) waits for the next one, so the acknowledgement never
 /// overtakes the inventory that shows the window active.
 fn activation_outcome(
@@ -589,12 +591,14 @@ fn activation_outcome(
     seen_now: bool,
     expired: bool,
 ) -> Option<&'static str> {
-    if seen_before || snapshot.active == Some(xid) {
+    if snapshot.active == Some(xid) {
+        Some("")
+    } else if !snapshot.rows.iter().any(|r| r.xid == xid) {
+        Some("NotFound")
+    } else if seen_before {
         Some("")
     } else if seen_now {
         None
-    } else if !snapshot.rows.iter().any(|r| r.xid == xid) {
-        Some("NotFound")
     } else if expired {
         Some("Timeout")
     } else {
@@ -899,16 +903,18 @@ async fn run(actor: &Arc<Mutex<Actor>>, power: &mut power_owner::PowerOwner) -> 
                 if fresh.explicit == Some(Request::QuickMenu) {
                     raise_deferred(actor).await?;
                 }
-                // The mark comes before the request, so an activation the
-                // window manager reports at once is not missed.
+                // The mark and the deadline come before the request, so an
+                // activation the window manager reports at once is not
+                // missed and a slow X server cannot extend the wait.
                 let mark = watch.as_ref().map_or(0, |w| w.activations.mark());
+                let deadline = tokio::time::Instant::now() + ACTIVATION_WAIT;
                 let (error, update, target) = apply(actor, pending.command, allowed).await?;
                 match target {
                     Some(xid) => {
                         activation = Some(Activation {
                             xid,
                             mark,
-                            deadline: tokio::time::Instant::now() + ACTIVATION_WAIT,
+                            deadline,
                             seen: false,
                             done: pending.done,
                         });
@@ -1184,8 +1190,8 @@ mod tests {
     /// ADR-0147: an activation succeeds once its window is observed active,
     /// in a published snapshot or by the window watch before it. A window
     /// the watch saw only after the snapshot waits for the next one, even
-    /// at the deadline. A vanished window is `NotFound`, and only an
-    /// unobserved one times out.
+    /// at the deadline. A vanished window is `NotFound`, even one the watch
+    /// saw active, and only an unobserved one times out.
     #[test]
     fn an_activation_waits_for_its_window_to_be_observed_active() {
         let row = |xid| Row {
@@ -1219,7 +1225,11 @@ mod tests {
         assert_eq!(activation_outcome(1, &shell, false, true, true), None);
         assert_eq!(
             activation_outcome(1, &snapshot(&[2], Some(9)), false, true, false),
-            None
+            Some("NotFound")
+        );
+        assert_eq!(
+            activation_outcome(1, &snapshot(&[2], Some(9)), true, true, false),
+            Some("NotFound")
         );
         assert_eq!(
             activation_outcome(1, &snapshot(&[1, 2], Some(2)), true, true, true),

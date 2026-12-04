@@ -118,10 +118,7 @@ async fn stale_revocation_preserves_the_newer_attempt() {
     store.save(&newer).await.unwrap();
     store.revoke(Some(old.nonce())).unwrap();
     store.commit(&newer).unwrap();
-    assert_eq!(
-        store.load().await.unwrap().unwrap().nonce(),
-        newer.nonce()
-    );
+    assert_eq!(store.load().await.unwrap().unwrap().nonce(), newer.nonce());
 }
 
 #[tokio::test]

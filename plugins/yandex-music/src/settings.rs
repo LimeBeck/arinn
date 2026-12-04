@@ -195,9 +195,8 @@ mod tests {
 
     #[test]
     fn a_storage_change_requires_restart_but_other_changes_do_not() {
-        let values = |storage: &str| {
-            Map::from_iter([("credential_storage".into(), json!(storage))])
-        };
+        let values =
+            |storage: &str| Map::from_iter([("credential_storage".into(), json!(storage))]);
         assert_eq!(
             check_storage_restart(CredentialStorage::File, &values("secret-service")),
             Err(ErrorCode::Unsupported)
@@ -218,10 +217,7 @@ mod tests {
         assert_eq!(translations().validate(&schema), Ok(()));
         for setting in schema {
             assert!(
-                translations()
-                    .lookup("ru_RU", &setting.id)
-                    .title
-                    .is_some(),
+                translations().lookup("ru_RU", &setting.id).title.is_some(),
                 "{}",
                 setting.id
             );

@@ -52,6 +52,11 @@ addressed to that unique owner, never to the well-known name (#447).
 The adapter captures a complete immutable inventory locally, then calls
 BeginInventory, PutWindow for every index, and CommitInventory sequentially,
 awaiting each reply. The daemon never publishes partially received state.
+The KWin adapter publishes on window events: a window added, removed or
+activated, and a fullscreen, output, class or desktop-file change. A change
+during a publication is published right after its commit. The one-second
+watchdog only recovers a missed event
+([ADR-0148](../adr/0148-confirmed-activation-in-platform-adapters.md)).
 
 - BeginInventory(generation, revision, count): positive int32 revision, at most
   100,000 windows. One staged inventory, expiring 3 seconds after Begin; no renewal.
@@ -88,11 +93,18 @@ keeps each delivered request pending until acknowledgement or its original
 
 The adapter looks up the exact current token, checks supported actions, performs
 the requested compositor operation, then calls CompleteControl with generation,
-request UUID and an empty error on dispatch success or one normalized ErrorCode.
+request UUID and an empty error on success or one normalized ErrorCode.
 No raw exception text is accepted. An unknown, expired, completed or old-generation
-request returns Conflict and cannot complete another operation. Success means
-accepted dispatch, not focus acquisition or process exit. Graceful close never
-falls back to force kill. Timeout is an unknown outcome and requires reconciliation.
+request returns Conflict and cannot complete another operation. For `close`,
+success means accepted dispatch, not process exit; graceful close never falls back
+to force kill. For `activate`, success means the adapter observed the window
+active. Otherwise it completes with `Timeout` after 2 seconds, or with `NotFound`
+if the window disappears meanwhile. The wait starts before dispatch. KWin reports
+the activation with `windowActivated`, or `workspace.activeWindow` is already the
+target. EWMH reports it with `_NET_ACTIVE_WINDOW`. The success acknowledgement
+follows the committed inventory that reflects the activation
+([ADR-0148](../adr/0148-confirmed-activation-in-platform-adapters.md)).
+Timeout is an unknown outcome and requires reconciliation.
 
 NextControl refreshes the adapter heartbeat, including idle polls. At most one
 poll is pending per instance; extra polls return Conflict. Five seconds without

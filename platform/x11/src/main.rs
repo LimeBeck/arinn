@@ -3,7 +3,6 @@
 
 // Qt key codes in this shared module serve the KDE adapter only.
 mod background;
-mod focus_watch;
 #[allow(dead_code)]
 #[path = "../../key_sequence.rs"]
 mod key_sequence;
@@ -15,6 +14,7 @@ mod power_inhibitor;
 mod power_owner;
 #[path = "../../shell_ready.rs"]
 mod shell_ready;
+mod window_watch;
 mod xfce_power;
 use anyhow::{Result, ensure};
 use arinn_protocol::{
@@ -536,20 +536,74 @@ async fn raise_deferred(actor: &Arc<Mutex<Actor>>) -> Result<()> {
     let actor = actor.clone();
     tokio::task::spawn_blocking(move || actor.lock().unwrap().raise_deferred()).await?
 }
+/// Runs one command. The window an accepted activation must reach comes
+/// back with the result, so the loop can wait until it is observed active.
 async fn apply(
     actor: &Arc<Mutex<Actor>>,
     command: Command,
     unlocked: bool,
-) -> Result<(&'static str, Update)> {
+) -> Result<(&'static str, Update, Option<u32>)> {
     let actor = actor.clone();
     Ok(tokio::task::spawn_blocking(move || {
         let mut actor = actor.lock().unwrap();
+        let target = match &command {
+            Command::Window(fields) if fields.len() == 3 && fields[1] == "activate" => {
+                actor.row(&fields[2]).map(|r| r.xid)
+            }
+            _ => None,
+        };
         let result = actor.command(&command, unlocked);
         let explicit = (matches!(&command, Command::Home(s) if s == "home") && result.is_empty())
             .then_some(Request::Home);
-        (result, actor.update(explicit))
+        (
+            result,
+            actor.update(explicit),
+            target.filter(|_| result.is_empty()),
+        )
     })
     .await?)
+}
+/// How long an activation waits to be observed (ADR-0147). It stays well
+/// inside the daemon's 5-second execution budget and NextControl heartbeat.
+const ACTIVATION_WAIT: Duration = Duration::from_secs(2);
+/// An accepted activation that is acknowledged only once the window manager
+/// reports its window active, and otherwise fails with `Timeout`.
+struct Activation {
+    xid: u32,
+    /// The window watch's activation mark taken before the request.
+    mark: u64,
+    deadline: tokio::time::Instant,
+    /// The window watch saw the window active before the latest refresh.
+    seen: bool,
+    done: oneshot::Sender<&'static str>,
+}
+/// The outcome of a waiting activation after a published refresh, if it has
+/// one: observed active in that snapshot or by the window watch before it,
+/// gone, or out of time. A window gone from the snapshot is `NotFound` even
+/// if the watch saw it active, because no committed inventory may show the
+/// activation. An activation the watch saw only after the refresh
+/// (`seen_now`) waits for the next one, so the acknowledgement never
+/// overtakes the inventory that shows the window active.
+fn activation_outcome(
+    xid: u32,
+    snapshot: &Snapshot,
+    seen_before: bool,
+    seen_now: bool,
+    expired: bool,
+) -> Option<&'static str> {
+    if snapshot.active == Some(xid) {
+        Some("")
+    } else if !snapshot.rows.iter().any(|r| r.xid == xid) {
+        Some("NotFound")
+    } else if seen_before {
+        Some("")
+    } else if seen_now {
+        None
+    } else if expired {
+        Some("Timeout")
+    } else {
+        None
+    }
 }
 #[allow(clippy::too_many_arguments)] // Four existing transport proxies and one inventory fence.
 async fn publish(
@@ -807,16 +861,17 @@ async fn run(actor: &Arc<Mutex<Actor>>, power: &mut power_owner::PowerOwner) -> 
     )
     .await?;
     let mut shell_ready = shell_ready::ShellReady::default();
-    // A focus change wakes the loop at once, so the Menu grabs follow the
-    // shell's focus without waiting for the tick (#507, ADR-0106). Without
-    // the watch the tick alone follows focus, as before.
-    let focus = Arc::new(tokio::sync::Notify::new());
-    let changed = focus.clone();
-    let _focus_watch = tokio::task::spawn_blocking(move || focus_watch::start(None, changed))
+    // A focus or inventory change wakes the loop at once, so the Menu grabs
+    // follow the shell's focus (#507, ADR-0106) and the inventory is
+    // published on the change (ADR-0147). Without the watch the tick alone
+    // follows both, as before.
+    let changes = Arc::new(tokio::sync::Notify::new());
+    let changed = changes.clone();
+    let watch = tokio::task::spawn_blocking(move || window_watch::start(None, changed))
         .await?
         .inspect_err(|_| {
             eprintln!(
-                "arinn-platform-x11: focus watch unavailable; Menu keys follow focus on the tick"
+                "arinn-platform-x11: window watch unavailable; focus and inventory follow the tick"
             )
         })
         .ok();
@@ -825,10 +880,18 @@ async fn run(actor: &Arc<Mutex<Actor>>, power: &mut power_owner::PowerOwner) -> 
     let mut revision = 0;
     let mut previous = Vec::new();
     let mut previous_home = None;
+    let mut activation: Option<Activation> = None;
     loop {
+        let deadline = activation.as_ref().map_or_else(
+            || tokio::time::Instant::now() + ACTIVATION_WAIT,
+            |a| a.deadline,
+        );
         let (update, completion) = tokio::select! {
             _ = tick.tick() => (refresh(actor, unlocked(&c).await).await?, None),
-            _ = focus.notified() => (refresh(actor, unlocked(&c).await).await?, None),
+            _ = changes.notified() => (refresh(actor, unlocked(&c).await).await?, None),
+            _ = tokio::time::sleep_until(deadline), if activation.is_some() => {
+                (refresh(actor, unlocked(&c).await).await?, None)
+            },
             pending = rx.recv() => {
                 let pending = pending.ok_or_else(|| anyhow::anyhow!("control streams ended"))?;
                 // Refresh native objects before every control: queued opaque tokens
@@ -840,8 +903,25 @@ async fn run(actor: &Arc<Mutex<Actor>>, power: &mut power_owner::PowerOwner) -> 
                 if fresh.explicit == Some(Request::QuickMenu) {
                     raise_deferred(actor).await?;
                 }
-                let (error, update) = apply(actor, pending.command, allowed).await?;
-                (update, Some((pending.done, error)))
+                // The mark and the deadline come before the request, so an
+                // activation the window manager reports at once is not
+                // missed and a slow X server cannot extend the wait.
+                let mark = watch.as_ref().map_or(0, |w| w.activations.mark());
+                let deadline = tokio::time::Instant::now() + ACTIVATION_WAIT;
+                let (error, update, target) = apply(actor, pending.command, allowed).await?;
+                match target {
+                    Some(xid) => {
+                        activation = Some(Activation {
+                            xid,
+                            mark,
+                            deadline,
+                            seen: false,
+                            done: pending.done,
+                        });
+                        (update, None)
+                    }
+                    None => (update, Some((pending.done, error))),
+                }
             },
             ended = tasks.join_next() => { ended.ok_or_else(|| anyhow::anyhow!("pollers ended"))???; anyhow::bail!("poller ended"); },
             _ = shutdown() => return Ok(()),
@@ -877,6 +957,24 @@ async fn run(actor: &Arc<Mutex<Actor>>, power: &mut power_owner::PowerOwner) -> 
             .await?;
         if let Some((done, error)) = completion {
             let _ = done.send(error);
+        }
+        if let Some(mut waiting) = activation.take() {
+            let seen = watch
+                .as_ref()
+                .is_some_and(|w| w.activations.seen_since(waiting.mark, waiting.xid));
+            let expired = tokio::time::Instant::now() >= waiting.deadline;
+            match activation_outcome(waiting.xid, &update.snapshot, waiting.seen, seen, expired) {
+                Some(error) => {
+                    let _ = waiting.done.send(error);
+                }
+                None => {
+                    if seen && !waiting.seen {
+                        changes.notify_one();
+                    }
+                    waiting.seen = seen;
+                    activation = Some(waiting);
+                }
+            }
         }
     }
 }
@@ -1089,6 +1187,98 @@ mod tests {
 
     use super::*;
     use x11rb::protocol::xproto::ConnectionExt as _;
+    /// ADR-0147: an activation succeeds once its window is observed active,
+    /// in a published snapshot or by the window watch before it. A window
+    /// the watch saw only after the snapshot waits for the next one, even
+    /// at the deadline. A vanished window is `NotFound`, even one the watch
+    /// saw active, and only an unobserved one times out.
+    #[test]
+    fn an_activation_waits_for_its_window_to_be_observed_active() {
+        let row = |xid| Row {
+            xid,
+            token: format!("token-{xid}"),
+            desktop_id: String::new(),
+            launch: String::new(),
+            flags: 4,
+        };
+        let snapshot = |rows: &[u32], active| Snapshot {
+            rows: rows.iter().map(|&xid| row(xid)).collect(),
+            shell: Some(9),
+            shell_token: String::new(),
+            active,
+            home_key: false,
+            quick_menu_key: false,
+            power_key: false,
+            power_reading: native::Reading::None,
+            compositor: false,
+        };
+        let shell = snapshot(&[1, 2], Some(9));
+        assert_eq!(activation_outcome(1, &shell, false, false, false), None);
+        assert_eq!(
+            activation_outcome(1, &shell, false, false, true),
+            Some("Timeout")
+        );
+        assert_eq!(
+            activation_outcome(1, &snapshot(&[1, 2], Some(1)), false, false, false),
+            Some("")
+        );
+        assert_eq!(activation_outcome(1, &shell, false, true, true), None);
+        assert_eq!(
+            activation_outcome(1, &snapshot(&[2], Some(9)), false, true, false),
+            Some("NotFound")
+        );
+        assert_eq!(
+            activation_outcome(1, &snapshot(&[2], Some(9)), true, true, false),
+            Some("NotFound")
+        );
+        assert_eq!(
+            activation_outcome(1, &snapshot(&[1, 2], Some(2)), true, true, true),
+            Some("")
+        );
+        assert_eq!(
+            activation_outcome(1, &snapshot(&[2], Some(9)), false, false, false),
+            Some("NotFound")
+        );
+    }
+    /// ADR-0147: only an accepted activation waits, for the window its token
+    /// names; a refused activation and a close are answered at once.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires Xvfb; spawns an isolated X server, never uses the real DISPLAY"]
+    async fn only_an_accepted_activation_waits_for_its_window() -> Result<()> {
+        let desktop = native::fixture::Desktop::new()?;
+        let shell = desktop.client("org.arinn.Shell", "")?;
+        let editor = desktop.client("org.example.Editor", "")?;
+        desktop.inventory(&[shell, editor], shell)?;
+        let mut native = Native::connect_display(Some(&desktop.display))?;
+        let snapshot = native.snapshot()?;
+        let token = snapshot.rows[0].token.clone();
+        assert_eq!(snapshot.rows[0].xid, editor);
+        let actor = Arc::new(Mutex::new(Actor {
+            native,
+            snapshot,
+            home: true,
+            target: String::new(),
+            presentation: None,
+            media_allowed: false,
+            raise_after_publish: false,
+        }));
+        let request = |action: &str, token: &str| {
+            Command::Window(vec![
+                Uuid::new_v4().to_string(),
+                action.into(),
+                token.into(),
+            ])
+        };
+        let (error, _, target) = apply(&actor, request("activate", &token), false).await?;
+        assert_eq!((error, target), ("Unavailable", None));
+        let (error, _, target) = apply(&actor, request("activate", "unknown"), true).await?;
+        assert_eq!((error, target), ("NotFound", None));
+        let (error, _, target) = apply(&actor, request("activate", &token), true).await?;
+        assert_eq!((error, target), ("", Some(editor)));
+        let (error, _, target) = apply(&actor, request("close", &token), true).await?;
+        assert_eq!((error, target), ("", None));
+        Ok(())
+    }
     #[test]
     fn home_shortcut_comes_from_the_daemon_config_file() {
         let root = std::env::temp_dir().join(format!("arinn-x11-config-{}", Uuid::new_v4()));

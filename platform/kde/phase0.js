@@ -279,6 +279,8 @@ function poll() {
     });
 }
 function checkDaemon() {
+    if (activation && !activation.dispatching && !activation.observed && Date.now() - activation.at >= activationWaitMs)
+        settleActivation("Timeout", "not_observed");
     // KWin drops error callbacks entirely. A timer must recover both failed
     // calls and requests that never receive a callback; no tight retry loop.
     if (probeStarted && Date.now() - probeStarted < 5000) return;
@@ -372,12 +374,14 @@ function watchWindow(w) {
         if (playback && playback.window === w && !homeVisible && workspace.activeWindow === shell()) {
             const home = shell(); if (home && w.output && home.output !== w.output) workspace.sendClientToScreen(home, w.output);
         }
+        publishInventory();
     });
     if (w.windowClassChanged) w.windowClassChanged.connect(() => {
         if (playback && playback.window === w && launchId(w) !== playback.launch) releasePlayback(false);
-        publishMedia();
+        publishInventory();
     });
-    w.fullScreenChanged.connect(() => { if (workspace.activeWindow === w) report(w); });
+    if (w.desktopFileNameChanged) w.desktopFileNameChanged.connect(publishInventory);
+    w.fullScreenChanged.connect(() => { if (workspace.activeWindow === w) report(w); publishInventory(); });
     if (isShell(w)) raiseShell();
 }
 workspace.windowList().forEach(watchWindow);
@@ -389,10 +393,13 @@ workspace.windowAdded.connect(w => {
         mappedSinceStart.add(w);
     }
     watchWindow(w);
+    publishInventory();
 });
 workspace.windowActivated.connect(w => {
     report(w);
     if (playback && w && !isShell(w)) releasePlayback(false);
+    if (activation && w && activation.window === w) activation.observed = true;
+    publishInventory();
 });
 workspace.windowRemoved.connect(w => {
     mappedSinceStart.delete(w);
@@ -404,6 +411,10 @@ workspace.windowRemoved.connect(w => {
     else if (playback && playback.shell === w) releasePlayback(false);
     windowTokens.delete(w);
     if (id(w) === target) { detachedTarget = target; target = ""; if (homeVisible) reportHome(false); }
+    // An observed target that vanishes before its inventory commits is gone
+    // before completion; no committed inventory may ever show it active.
+    if (activation && activation.window === w) settleActivation("NotFound", "window_removed");
+    publishInventory();
 });
 
 // Versioned internal transport: bounded scalar callDBus arguments and explicit
@@ -419,6 +430,23 @@ let inventoryFingerprint = "";
 let connectingAt = 0;
 let publishingAt = 0;
 let controllingAt = 0;
+// Activate succeeds only once KWin reports the window active, and otherwise
+// fails with Timeout (ADR-0147). KWin changes activeWindow only when it has
+// activated a window, so reading it is an observation, not an echo of the
+// request. The wait stays well inside the daemon's 5-second execution budget
+// and the 5-second NextControl heartbeat. An observed activation is
+// acknowledged once the committed inventory is current, so the
+// acknowledgement never overtakes the inventory that shows it.
+const activationWaitMs = 2000;
+let activation = null;
+function settleActivation(error, reason) {
+    const pending = activation;
+    if (!pending) return;
+    activation = null;
+    if (error) diagnose("debug", "window.activate", { outcome: error === "Timeout" ? "timeout" : "not_found",
+        reason, error, request_id: pending.request, duration_ms: Date.now() - pending.at });
+    pending.complete(error);
+}
 function uuid() {
     return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => {
         const r = Math.floor(Math.random() * 16);
@@ -444,6 +472,7 @@ function resetInventory() {
     windowTokens = new Map();
     inventoryFingerprint = "";
     connectingAt = publishingAt = controllingAt = 0;
+    activation = null;
 }
 function boundedId(value) {
     try { return value && !value.includes("\0") && encodeURIComponent(value).replace(/%[0-9A-F]{2}/g, "x").length <= 256 ? value : ""; }
@@ -473,11 +502,16 @@ function inventory() {
         return [windowTokens.get(w), launchId(w) ? "" : desktopId(w), boundedId(w.output ? String(w.output.name) : ""), flags];
     });
 }
+// Window events publish at once; the watchdog only recovers a missed event.
+// A change during a publication is published right after its commit.
 function publishInventory() {
     if (!platformGeneration || publishingAt) return;
     const rows = inventory();
     const fingerprint = JSON.stringify(rows);
-    if (fingerprint === inventoryFingerprint) { publishMedia(); publishReturn(); return; }
+    if (fingerprint === inventoryFingerprint) {
+        if (activation && activation.observed && !activation.dispatching) settleActivation("");
+        publishMedia(); publishReturn(); return;
+    }
     if (rows.length > 100000 || inventoryRevision >= 2147483647) { resetInventory(); return; }
     const serial = inventorySerial, generation = platformGeneration, revision = inventoryRevision + 1;
     publishingAt = Date.now();
@@ -491,8 +525,7 @@ function publishInventory() {
                     inventoryRevision = revision;
                     inventoryFingerprint = fingerprint;
                     lastMediaReport = "";
-                    publishMedia();
-                    publishReturn();
+                    publishInventory();
                 });
                 return;
             }
@@ -527,6 +560,7 @@ function pollControl() {
         if (command.length !== 3 || !["activate", "close"].includes(command[1])) { resetInventory(); return; }
         function complete(error) {
             if (serial !== inventorySerial) return;
+            controllingAt = Date.now();
             bridge("CompleteControl", generation, command[0], error, () => {
                 if (serial !== inventorySerial) return;
                 controllingAt = 0;
@@ -545,11 +579,24 @@ function pollControl() {
                     w.closeWindow();
                 } else {
                     if (w.wantsInput !== true) { complete("Unsupported"); return; }
+                    // The wait starts before the request, so an activation
+                    // KWin reports while handOff runs is not missed.
+                    const pending = activation = { window: w, complete, request: command[0],
+                        at: Date.now(), dispatching: true, observed: false };
+                    controllingAt = pending.at;
                     handOff(w);
                     reportHome(false);
+                    if (activation !== pending) return;
+                    pending.dispatching = false;
+                    if (workspace.activeWindow === w) pending.observed = true;
+                    if (pending.observed) publishInventory();
+                    return;
                 }
                 complete("");
-            } catch (_) { complete("Unavailable"); }
+            } catch (_) {
+                if (activation && activation.complete === complete) activation = null;
+                complete("Unavailable");
+            }
         });
     });
 }
@@ -557,9 +604,11 @@ function inventoryTick() {
     if (!daemonOwner) return;
     if (inventoryOwner && inventoryOwner !== daemonOwner) resetInventory();
     const now = Date.now();
+    // An observed activation waits only for its publication, which the
+    // publishing watchdog bounds.
     if ((connectingAt && now - connectingAt > 5000) ||
         (publishingAt && now - publishingAt > 3500) ||
-        (controllingAt && now - controllingAt > 2500)) resetInventory();
+        (controllingAt && now - controllingAt > 2500 && !(activation && activation.observed))) resetInventory();
     if (!platformGeneration) {
         if (connectingAt) return;
         if (!inventoryInstance) inventoryInstance = uuid();

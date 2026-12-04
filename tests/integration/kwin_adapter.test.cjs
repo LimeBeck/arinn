@@ -53,10 +53,13 @@ function fixture(options = {}) {
     let owner = ":1.10"; const polls = [], pollTargets = [], lost = [];
     let daemon = 'serving';
     let activeWindow = activity;
+    // Windows KWin does not activate when asked, as a focus-stealing
+    // prevention or a slow X11 client can do.
+    const refused = new Set();
     const workspace = { activeScreen: output, screens: [output],
         get activeWindow() { return activeWindow; },
         set activeWindow(value) {
-            activeWindow = value;
+            if (!refused.has(value)) activeWindow = value;
             trace.push({ kind: 'activeWindow', window: value });
         },
         windowList: () => windows, windowAdded: signal(), windowRemoved: signal(),
@@ -163,6 +166,9 @@ function fixture(options = {}) {
         deferLock() { deferLock = true; },
         daemonHome: () => takeCommand('home'),
         dismiss: () => takeCommand('dismiss'), launched: () => takeCommand('launched'), report: () => report,
+        refuseFocus(w) { refused.add(w); },
+        // KWin activating a window by itself, as it reports it to scripts.
+        focus(w) { refused.delete(w); activeWindow = w; workspace.windowActivated.emit(w); },
         remove(w) { windows = windows.filter(x => x !== w); workspace.windowRemoved.emit(w); },
         add(w) { windows.push(w); workspace.windowAdded.emit(w); } };
 }
@@ -555,6 +561,154 @@ test('Return and activate cover the panel before the shell steps down', () => {
     assert.equal(f.workspace.activeWindow, f.activity);
     assert.equal(f.acknowledgements.at(-1)[2], '');
     assert.equal(f.report()[0], false);
+});
+
+test('ADR-0147: activate succeeds only once KWin reports the window active', () => {
+    const f = fixture();
+    const token = f.snapshots.at(-1).rows[0][0];
+    f.show();
+    f.refuseFocus(f.activity);
+    const acks = f.acknowledgements.length, polls = f.controls.length;
+    f.command('activate', token);
+    assert.equal(f.acknowledgements.length, acks, 'dispatch alone is not success');
+    assert.equal(f.controls.length, polls, 'the next control waits for the outcome');
+    f.advance(1000); f.refresh();
+    assert.equal(f.acknowledgements.length, acks);
+    f.focus(f.activity);
+    assert.deepEqual(f.acknowledgements.slice(acks).map(a => a[2]), ['']);
+    assert.equal(f.controls.length, polls + 1, 'polls again after the acknowledgement');
+    assert.equal(f.snapshots.at(-1).rows[0][3] & 1, 1, 'the inventory shows the window active');
+    f.focus(f.activity);
+    assert.equal(f.acknowledgements.length, acks + 1, 'one acknowledgement per request');
+});
+
+test('ADR-0147: an activation is acknowledged only after the inventory showing it is committed', () => {
+    const f = fixture({ deferInventory: true });
+    const flush = () => { while (f.commitReplies.length) f.commitReplies.shift()(); };
+    flush();
+    const token = f.snapshots.at(-1).rows[0][0];
+    f.show();
+    flush();
+    assert.equal(f.snapshots.at(-1).rows[0][3] & 1, 0);
+    f.refuseFocus(f.activity);
+    const acks = f.acknowledgements.length;
+    f.command('activate', token);
+    f.focus(f.activity);
+    assert.equal(f.commitReplies.length, 1, 'the activation is being published');
+    assert.equal(f.acknowledgements.length, acks, 'the acknowledgement waits for the commit');
+    f.advance(3000); f.refresh();
+    assert.equal(f.acknowledgements.length, acks, 'an observed activation does not time out');
+    assert.equal(f.commitReplies.length, 1, 'nor does the control watchdog reset it');
+    f.commitReplies.shift()();
+    assert.equal(f.snapshots.at(-1).rows[0][3] & 1, 1);
+    assert.deepEqual(f.acknowledgements.slice(acks).map(a => a[2]), ['']);
+
+    f.show();
+    flush();
+    const before = f.acknowledgements.length;
+    f.command('activate', token);
+    assert.equal(f.commitReplies.length, 1, 'an immediate activation is being published');
+    assert.equal(f.acknowledgements.length, before);
+    f.commitReplies.shift()();
+    assert.deepEqual(f.acknowledgements.slice(before).map(a => a[2]), ['']);
+});
+
+test('ADR-0147: an observed target that vanishes before its inventory commits is NotFound', () => {
+    const f = fixture({ deferInventory: true });
+    const flush = () => { while (f.commitReplies.length) f.commitReplies.shift()(); };
+    flush();
+    const token = f.snapshots.at(-1).rows[0][0];
+    f.show();
+    flush();
+    f.refuseFocus(f.activity);
+    const acks = f.acknowledgements.length;
+    f.command('activate', token);
+    f.focus(f.activity);
+    assert.equal(f.commitReplies.length, 1, 'the activation is being published');
+    f.remove(f.activity);
+    assert.deepEqual(f.acknowledgements.slice(acks).map(a => a[2]), ['NotFound']);
+    flush();
+    assert.equal(f.acknowledgements.length, acks + 1, 'the commit acknowledges nothing more');
+});
+
+test('ADR-0147: an activation KWin never reports fails with Timeout and keeps the inventory', () => {
+    const f = fixture();
+    const token = f.snapshots.at(-1).rows[0][0];
+    const generation = f.snapshots.at(-1).generation;
+    f.show();
+    f.refuseFocus(f.activity);
+    const acks = f.acknowledgements.length;
+    f.command('activate', token);
+    f.advance(1999); f.refresh();
+    assert.equal(f.acknowledgements.length, acks);
+    f.advance(1); f.refresh();
+    assert.deepEqual(f.acknowledgements.slice(acks).map(a => a[2]), ['Timeout']);
+    const logged = f.printed.map(line => JSON.parse(line)).filter(e => e.operation === 'window.activate');
+    assert.equal(logged.at(-1).outcome, 'timeout');
+    assert.equal(logged.at(-1).reason, 'not_observed');
+    f.focus(f.activity);
+    assert.equal(f.acknowledgements.length, acks + 1, 'a late activation completes nothing');
+    for (let i = 0; i < 3; ++i) { f.advance(1000); f.controls.at(-1)([]); f.refresh(); }
+    assert.equal(f.snapshots.at(-1).generation, generation, 'the platform generation survives');
+});
+
+test('ADR-0147: an already active target, a vanished target and a reset generation', () => {
+    const f = fixture();
+    const token = f.snapshots.at(-1).rows[0][0];
+    assert.equal(f.workspace.activeWindow, f.activity);
+    f.command('activate', token);
+    assert.equal(f.acknowledgements.at(-1)[2], '', 'an active target counts as observed at once');
+
+    f.show();
+    f.refuseFocus(f.activity);
+    f.command('activate', token);
+    const acks = f.acknowledgements.length;
+    f.remove(f.activity);
+    assert.deepEqual(f.acknowledgements.slice(acks - 1).map(a => a[2]), ['', 'NotFound']);
+
+    const g = fixture();
+    const old = g.snapshots.at(-1);
+    g.show();
+    g.refuseFocus(g.activity);
+    g.command('activate', old.rows[0][0]);
+    g.reconnect(':1.99');
+    g.focus(g.activity);
+    g.advance(3000); g.refresh();
+    assert.equal(g.acknowledgements.length, 0, 'an old generation is never acknowledged');
+});
+
+test('ADR-0147: window events publish the inventory without waiting for the watchdog', () => {
+    const f = fixture();
+    const count = f.snapshots.length;
+    const extra = f.window('extra-id', 'other');
+    f.add(extra);
+    assert.equal(f.snapshots.length, count + 1, 'a mapped window');
+    assert.equal(f.snapshots.at(-1).rows.length, 2);
+    f.focus(extra);
+    assert.deepEqual(f.snapshots.at(-1).rows.map(row => row[3] & 1), [0, 1], 'an activation');
+    extra.fullScreen = false;
+    extra.fullScreenChanged.emit();
+    assert.equal(f.snapshots.at(-1).rows[1][3] & 2, 0, 'a fullscreen change');
+    f.remove(extra);
+    assert.equal(f.snapshots.at(-1).rows.length, 1, 'a removed window');
+    const revisions = f.snapshots.map(s => s.revision);
+    assert.deepEqual(revisions, [...revisions].sort((a, b) => a - b));
+    assert.equal(new Set(revisions).size, revisions.length);
+});
+
+test('ADR-0147: changes during a publication are coalesced into the next revision', () => {
+    const f = fixture({ deferInventory: true });
+    f.commitReplies.shift()();
+    const first = f.window('first-id', 'one'), second = f.window('second-id', 'two');
+    f.add(first);
+    f.add(second);
+    assert.equal(f.commitReplies.length, 1, 'one publication at a time');
+    f.commitReplies.shift()();
+    assert.equal(f.snapshots.at(-1).rows.length, 2);
+    assert.equal(f.commitReplies.length, 1, 'the change during it follows at once');
+    f.commitReplies.shift()();
+    assert.equal(f.snapshots.at(-1).rows.length, 3);
+    assert.equal(f.commitReplies.length, 0, 'an unchanged inventory publishes nothing');
 });
 
 

@@ -118,7 +118,20 @@ pub struct State {
     pub actions: Vec<String>,
     pub session: String,
     pub playback: String,
+    /// The position anchor (ADR-0147 rule 2): `position_us` was observed at
+    /// `position_at_us` and advances at `position_rate`. Progress along that
+    /// line does not bump `revision`; see [`State::position_now`].
     pub position_us: u64,
+    /// `CLOCK_MONOTONIC` time in microseconds at which `position_us` was
+    /// observed; 0 when unknown. Optional on the wire.
+    #[serde(default)]
+    pub position_at_us: u64,
+    /// Thousandths of real time that `position_us` advances per second of
+    /// `CLOCK_MONOTONIC`: 1000 while playing at normal speed, 0 when the
+    /// position does not advance. Only a playing state advances. Optional on
+    /// the wire.
+    #[serde(default)]
+    pub position_rate: u32,
     pub current: Option<QueueEntry>,
     pub history: Vec<QueueEntry>,
     pub upcoming: Vec<QueueEntry>,
@@ -147,6 +160,8 @@ impl Default for State {
             session: String::new(),
             playback: "stopped".into(),
             position_us: 0,
+            position_at_us: 0,
+            position_rate: 0,
             current: None,
             history: vec![],
             upcoming: vec![],
@@ -182,6 +197,8 @@ impl State {
             || self.history.len() > 32
             || self.upcoming.len() > 64
             || self.position_us > 31_536_000_000_000
+            || self.position_rate > MAX_POSITION_RATE
+            || (self.position_rate > 0 && (self.playback != "playing" || self.position_at_us == 0))
         {
             return Err(ErrorCode::InvalidArgument);
         }
@@ -238,7 +255,26 @@ impl State {
         }
         Ok(())
     }
+    /// The position at `now_us` (`CLOCK_MONOTONIC` microseconds) on the
+    /// anchor's line, never before the anchor and never past the current
+    /// track's known duration.
+    pub fn position_now(&self, now_us: u64) -> u64 {
+        let elapsed = now_us.saturating_sub(self.position_at_us);
+        let advanced = if self.position_at_us == 0 {
+            0
+        } else {
+            u64::try_from(u128::from(elapsed) * u128::from(self.position_rate) / 1000)
+                .unwrap_or(u64::MAX)
+        };
+        let position = self.position_us.saturating_add(advanced);
+        match self.current.as_ref().map(|c| c.track.duration_us) {
+            Some(duration) if duration > 0 => position.min(duration.max(self.position_us)),
+            _ => position,
+        }
+    }
 }
+/// Four times normal speed.
+pub const MAX_POSITION_RATE: u32 = 4000;
 fn known(values: &[String], allowed: &[&str]) -> Result<(), ErrorCode> {
     let mut seen = std::collections::HashSet::new();
     if values.len() > allowed.len()
@@ -516,6 +552,70 @@ mod tests {
             ..entity
         };
         assert!(late.validate().is_err());
+    }
+    /// ADR-0147 rule 2: the position anchor is optional on the wire, only a
+    /// playing state advances, and the position follows the anchor's line
+    /// up to the track's duration.
+    #[test]
+    fn the_position_anchor_is_optional_and_advances_only_while_playing() {
+        let mut json = serde_json::to_value(State::default()).unwrap();
+        let object = json.as_object_mut().unwrap();
+        object.remove("position_at_us");
+        object.remove("position_rate");
+        let state: State = decode(&json.to_string()).unwrap();
+        assert_eq!((state.position_at_us, state.position_rate), (0, 0));
+        assert_eq!(state.position_now(5_000_000), 0);
+
+        let track = Entity {
+            id: "track".into(),
+            kind: "track".into(),
+            duration_us: 10_000_000,
+            ..Entity::default()
+        };
+        let playing = State {
+            session: "session".into(),
+            playback: "playing".into(),
+            current: Some(QueueEntry {
+                occurrence: "1".into(),
+                track,
+            }),
+            position_us: 4_000_000,
+            position_at_us: 100_000_000,
+            position_rate: 1000,
+            ..State::default()
+        };
+        assert!(playing.validate().is_ok());
+        assert_eq!(playing.position_now(99_000_000), 4_000_000);
+        assert_eq!(playing.position_now(102_500_000), 6_500_000);
+        assert_eq!(playing.position_now(200_000_000), 10_000_000);
+        let double = State {
+            position_rate: 2000,
+            ..playing.clone()
+        };
+        assert_eq!(double.position_now(101_000_000), 6_000_000);
+        for invalid in [
+            State {
+                playback: "paused".into(),
+                ..playing.clone()
+            },
+            State {
+                position_at_us: 0,
+                ..playing.clone()
+            },
+            State {
+                position_rate: MAX_POSITION_RATE + 1,
+                ..playing.clone()
+            },
+        ] {
+            assert_eq!(invalid.validate(), Err(ErrorCode::InvalidArgument));
+        }
+        let paused = State {
+            playback: "paused".into(),
+            position_rate: 0,
+            ..playing
+        };
+        assert!(paused.validate().is_ok());
+        assert_eq!(paused.position_now(150_000_000), 4_000_000);
     }
     /// #811: the pinnable mark is optional on the wire, omitted when false,
     /// and only a station may carry it.

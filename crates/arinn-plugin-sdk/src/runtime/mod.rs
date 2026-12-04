@@ -799,7 +799,9 @@ mod library;
 mod localization;
 mod media;
 mod music;
-pub use music::{MusicCatalogue, MusicHandler, MusicService, run_music_on};
+pub use music::{
+    MusicCatalogue, MusicHandler, MusicPublisher, MusicService, monotonic_us, run_music_on,
+};
 mod settings;
 pub use assets::AssetHandler;
 pub use download::{

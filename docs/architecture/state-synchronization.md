@@ -59,7 +59,7 @@ Checked and not defects: `MediaCatalog` clears links on a failed association rea
 
 ### Providers
 
-The SDK store stays as it is. Music gets the same treatment: `MusicService` publishes every state change through its update channel, the provider bumps the state revision on each published change, and playback position is an anchor (position, timestamp, rate) so that progress does not bump the revision.
+The SDK store stays as it is. Music gets the same treatment: the provider tells `MusicService` about every change through `MusicPublisher`, the SDK publishes the state with a new revision when its content changed and emits `StateChanged`, and playback position is an anchor (position, timestamp, rate) so that progress does not bump the revision. The SDK owns the music revision as the store owns the capability revision ([music protocol](../plugin-api/music.md#state-publication)).
 
 ### Daemon
 
@@ -91,8 +91,8 @@ Each step is one or more ordinary tasks (one issue, one branch, one pull request
 | 1d | SY-05: a real, monotonic status revision in `Platform::status`; signalling status changes stays in step 5a | No | 0 | Done in [#921](https://github.com/LimeBeck/arinn/pull/921) |
 | 1e | SY-10: desktop provider keeps the last good catalogue on discovery failure; reporting a degraded backend needs an SDK change and is not included | No | 0 | Done in [#921](https://github.com/LimeBeck/arinn/pull/921) |
 | 1f | SY-12: map provider `Internal` to `Internal` | No | 0; a trivial test-file merge with 1c | Done in [#921](https://github.com/LimeBeck/arinn/pull/921) |
-| 2 | `PublishedStateClient` and its tests; migrate `DownloadCatalog`, then one catalogue per pull request (media, library, browser, settings, browse, return association, system status, backend status) | No | 0 | In progress: `PublishedStateClient` and `DownloadCatalog` in review: [#929](https://github.com/LimeBeck/arinn/pull/929) |
-| 3a | Music state signals in the SDK and the music protocol document; position as anchor | Yes (SDK, pre-stable music protocol) | 0; sequenced with [#707](https://github.com/LimeBeck/arinn/issues/707) | Not started |
+| 2 | `PublishedStateClient` and its tests; migrate `DownloadCatalog`, then one catalogue per pull request (media, library, browser, settings, browse, return association, system status, backend status) | No | 0 | In progress: `PublishedStateClient` and `DownloadCatalog` done in [#929](https://github.com/LimeBeck/arinn/pull/929); the other catalogues not started |
+| 3a | Music state signals in the SDK and the music protocol document; position as anchor | Yes (SDK, pre-stable music protocol) | 0; owner decision 2 | In review in [#935](https://github.com/LimeBeck/arinn/pull/935) |
 | 3b | Daemon music watcher on the shared pattern with `Daemon1.StateChanged` for `music` | No | 3a | Not started |
 | 3c | `MusicCatalog` and `MusicRoom` on `PublishedStateClient`; polling timers removed except recovery | No | 2, 3b | Not started |
 | 4a | Operation visibility: additive `Operation1` method and SDK command results with the published revision | Yes | 3a merged | Not started |
@@ -126,6 +126,6 @@ Measured on the development machine before step 1 and after steps 3 and 6, recor
 The owner accepted ADR-0147 on 2026-12-02 and decided the remaining questions on 2026-12-03:
 
 1. Priority relative to post-MVP music features: no new music features until step 3c lands.
-2. Step 3a is a separate pull request right after [#707](https://github.com/LimeBeck/arinn/issues/707), not part of it.
+2. Step 3a is a separate pull request, not part of [#707](https://github.com/LimeBeck/arinn/issues/707). On 2026-12-04 the owner moved its start forward: it does not wait for #707 to close, because the native music protocol it changes landed in [#710](https://github.com/LimeBeck/arinn/pull/710).
 3. Operator tests for step 6 are permitted.
 4. The remaining catalogues of step 2 start after the `DownloadCatalog` migration that introduces `PublishedStateClient` is merged, one catalogue per pull request.

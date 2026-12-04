@@ -188,6 +188,7 @@ version = "0.2.0"
 dependencies = [
  "arinn-protocol",
  "futures-util",
+ "libc",
  "serde_json",
  "tokio",
  "uuid",

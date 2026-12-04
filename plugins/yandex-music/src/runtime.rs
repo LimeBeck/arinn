@@ -5,11 +5,12 @@
 use crate::{Api, Batch, Feedback, RadioSession};
 use arinn_music_common::{
     Track,
+    changes::{Changes, Tracked},
     playback::{EventKind, Playback, Resolver},
     player::{Player, Source},
     storage::Storage,
 };
-use arinn_plugin_sdk::runtime::MusicCatalogue;
+use arinn_plugin_sdk::runtime::{MusicCatalogue, MusicPublisher};
 use arinn_protocol::{
     music::{Command, Entity, Query, State},
     validation::ErrorCode,
@@ -118,6 +119,8 @@ pub struct Runtime {
     artwork_cache: Arc<crate::artwork::Artwork>,
     prefetch_tracks: Arc<std::sync::atomic::AtomicUsize>,
     epochs: tokio::sync::watch::Sender<u64>,
+    /// Every mutable access to `data` notifies it (ADR-0147).
+    changes: Changes,
 }
 fn error(error: crate::Error) -> ErrorCode {
     match error {
@@ -277,7 +280,7 @@ impl Runtime {
         {
             return None;
         }
-        let data = self.data.lock().await;
+        let data = self.lock().await;
         data.cache
             .iter()
             .any(|cache| {
@@ -306,7 +309,7 @@ impl Runtime {
         if station.id == "station:wave" && station.title == station_title("user:onyourwave") {
             return Some("station.wave");
         }
-        let data = self.data.lock().await;
+        let data = self.lock().await;
         // The live rotor session was made by start_radio, which assigns the
         // fixed label. An arbitrary/restored pin with identical text is not
         // enough evidence and is deliberately omitted.
@@ -366,6 +369,7 @@ impl Runtime {
             #[cfg(test)]
             assets,
             epochs: tokio::sync::watch::channel(0).0,
+            changes: Changes::default(),
         });
         let weak = Arc::downgrade(&this);
         let mut events = this.playback.subscribe();
@@ -376,7 +380,7 @@ impl Runtime {
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                     Err(_) => {
                         if let Some(this) = weak.upgrade() {
-                            let mut d = this.data.lock().await;
+                            let mut d = this.lock().await;
                             d.revision += 1;
                             d.feedback_error = Some(ErrorCode::Unavailable);
                         }
@@ -405,7 +409,7 @@ impl Runtime {
                 .await
                 .map_or(true, |r| r.is_err())
                 {
-                    let mut d = this.data.lock().await;
+                    let mut d = this.lock().await;
                     if d.epoch == epoch {
                         d.revision += 1;
                         d.feedback_error = Some(ErrorCode::Unavailable);
@@ -444,7 +448,7 @@ impl Runtime {
         Ok(())
     }
     pub async fn connected(&self, api: Api) {
-        let mut d = self.data.lock().await;
+        let mut d = self.lock().await;
         d.epoch += 1;
         *self.source.write().await = Some(Authorized {
             epoch: d.epoch,
@@ -465,7 +469,7 @@ impl Runtime {
     }
     pub async fn disconnected(&self) {
         {
-            let mut d = self.data.lock().await;
+            let mut d = self.lock().await;
             d.epoch += 1;
             *self.source.write().await = None;
             self.epochs.send_replace(d.epoch);
@@ -487,7 +491,7 @@ impl Runtime {
         &self,
         event: &arinn_music_common::playback::PlaybackEvent,
     ) -> Option<(u64, RadioSession, Batch, Authorized)> {
-        let d = self.data.lock().await;
+        let d = self.lock().await;
         let radio = d.radio.as_ref().filter(|r| r.wire == event.session)?;
         let batch = radio.batches.iter().find(|b| b.id == event.batch)?.clone();
         let api = self
@@ -510,7 +514,7 @@ impl Runtime {
         tokio::select! {biased;_=changes.changed()=>Err(ErrorCode::Conflict),result=work=>result}
     }
     async fn stop_expired(&self) {
-        let mut d = self.data.lock().await;
+        let mut d = self.lock().await;
         if d.expired_stopped {
             return;
         }
@@ -577,12 +581,22 @@ impl Runtime {
             station.artwork = format!("station-cover:{key}");
         }
     }
+    /// The provider's publisher; set once, from `MusicHandler::attach`.
+    pub fn attach(&self, publisher: MusicPublisher) {
+        self.playback.attach(publisher.clone());
+        self.changes.attach(publisher);
+    }
+    async fn lock(&self) -> Tracked<'_, Data> {
+        self.changes.lock(&self.data).await
+    }
     pub async fn state(&self) -> State {
         let mut state = self.playback.state().await;
         if let Some(station) = &mut state.station {
             self.with_known_artwork(station).await;
         }
         let expired = self.expired().await;
+        // Not tracked: a state read must not schedule another read, and the
+        // read that bumps the revision below publishes it.
         let mut d = self.data.lock().await;
         // A listing with unanswered station covers that is due for its retry
         // gets one new catalogue revision: the shell asks for a listing only
@@ -607,7 +621,6 @@ impl Runtime {
             station.title = station_title("user:onyourwave").into();
         }
         state.account = if expired { "expired" } else { "connected" }.into();
-        state.revision = state.revision.saturating_add(d.revision);
         state.catalogue_revision = d.revision;
         state.catalogue_loading = !d.pending.is_empty();
         state.error = state.error.or(d.feedback_error);
@@ -645,7 +658,7 @@ impl Runtime {
     pub async fn catalogue(self: &Arc<Self>, query: Query) -> Result<MusicCatalogue, ErrorCode> {
         let key = serde_json::to_string(&query.without_token())
             .map_err(|_| ErrorCode::InvalidArgument)?;
-        let mut d = self.data.lock().await;
+        let mut d = self.lock().await;
         let mut cached = None;
         // The stale listing travels with its refresh, so a failed refresh
         // keeps it even when the cache has evicted it meanwhile (Codex
@@ -700,7 +713,7 @@ impl Runtime {
                     tokio::time::timeout_at(deadline, this.fetch_listing(&api, &query, deadline))
                         .await
                         .unwrap_or(Err(ErrorCode::Timeout));
-                let mut d = this.data.lock().await;
+                let mut d = this.lock().await;
                 if d.epoch != epoch {
                     return;
                 }
@@ -839,7 +852,7 @@ impl Runtime {
             tracks
         } else if query.facet == "selections" {
             let mut entries = vec![station("station:wave", station_title("user:onyourwave"))];
-            let pins = self.data.lock().await.pins.clone();
+            let pins = self.lock().await.pins.clone();
             for mut pin in pins {
                 if !entries.iter().any(|e| e.id == pin.id) {
                     if pin.id == "station:wave" {
@@ -951,7 +964,7 @@ impl Runtime {
         .map(|(entries, tracks, _)| (entries, tracks))
     }
     async fn selected(&self, id: &str) -> Result<Vec<Track>, ErrorCode> {
-        let d = self.data.lock().await;
+        let d = self.lock().await;
         for cache in d.cache.iter().rev() {
             if serde_json::from_str::<Query>(&cache.key).is_ok_and(|q| q.parent == id) {
                 return Ok(cache.tracks.clone());
@@ -972,7 +985,7 @@ impl Runtime {
         match command.action.as_str() {
             "play" => {
                 let tracks = self.selected(&command.entity).await?;
-                let mut d = self.data.lock().await;
+                let mut d = self.lock().await;
                 if d.epoch != api.epoch {
                     return Err(ErrorCode::Conflict);
                 }
@@ -1003,7 +1016,7 @@ impl Runtime {
                 )
                 .await
                 .map_err(|_| ErrorCode::Timeout)??;
-                let mut d = self.data.lock().await;
+                let mut d = self.lock().await;
                 let current = self.playback.state().await;
                 if d.epoch != api.epoch
                     || current.session != state.session
@@ -1031,11 +1044,11 @@ impl Runtime {
             }
             "pin" => self.pin(&command.entity).await?,
             "stop" => {
-                self.data.lock().await.radio = None;
+                self.lock().await.radio = None;
                 self.playback.command(command).await?;
             }
             "scan" => {
-                let mut d = self.data.lock().await;
+                let mut d = self.lock().await;
                 d.invalidate_listings();
                 d.revision += 1;
             }
@@ -1059,7 +1072,7 @@ impl Runtime {
         };
         let mut playing = station(&station_id, title);
         playing.artwork = known_station_artwork(api, &seed);
-        let mut d = self.data.lock().await;
+        let mut d = self.lock().await;
         if d.epoch != epoch {
             return Err(ErrorCode::Conflict);
         }
@@ -1094,7 +1107,7 @@ impl Runtime {
             .map_err(|_| ErrorCode::Timeout)?
     }
     async fn refill(self: &Arc<Self>, replace: bool) -> Result<(), ErrorCode> {
-        let mut d = self.data.lock().await;
+        let mut d = self.lock().await;
         let api = self
             .source
             .read()
@@ -1131,7 +1144,7 @@ impl Runtime {
             )
             .await
             .unwrap_or(Err(ErrorCode::Timeout));
-            let mut d = this.data.lock().await;
+            let mut d = this.lock().await;
             if d.epoch != epoch {
                 return;
             }
@@ -1182,7 +1195,7 @@ impl Runtime {
         let id = id.to_owned();
         // Own the write and publication together if the caller times out.
         tokio::spawn(async move {
-            let mut d = this.data.lock().await;
+            let mut d = this.lock().await;
             let state = this.playback.state().await;
             let mut station = state
                 .station

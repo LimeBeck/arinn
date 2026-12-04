@@ -8,10 +8,14 @@ use crate::{
     secrets::{FileStore, Store},
     settings::CredentialStorage,
 };
-use arinn_music_common::{paths, storage::Storage};
+use arinn_music_common::{
+    changes::{Changes, Tracked},
+    paths,
+    storage::Storage,
+};
 use arinn_plugin_sdk::runtime::{
-    MusicCatalogue, MusicHandler, MusicService, TextsHandler, run_music_on, serve_settings,
-    serve_texts, startup_settings,
+    MusicCatalogue, MusicHandler, MusicPublisher, MusicService, TextsHandler, run_music_on,
+    serve_settings, serve_texts, startup_settings,
 };
 use arinn_protocol::{
     music::{Command, Prompt, Query, State},
@@ -37,7 +41,10 @@ struct Service<S: CredentialStore + 'static = Store> {
     test_api: Option<crate::Api>,
     browser: Option<Arc<dyn crate::browser::Handoff>>,
     connection_gate: Arc<Mutex<Option<String>>>,
-    projection: Arc<Mutex<Option<State>>>,
+    /// Every mutable access to `account` notifies it (ADR-0147).
+    changes: Changes,
+    /// The SDK's publisher, whose revision station texts are bound to.
+    publisher: Arc<std::sync::OnceLock<MusicPublisher>>,
 }
 impl<S: CredentialStore + 'static> Clone for Service<S> {
     fn clone(&self) -> Self {
@@ -49,7 +56,8 @@ impl<S: CredentialStore + 'static> Clone for Service<S> {
             test_api: self.test_api.clone(),
             browser: self.browser.clone(),
             connection_gate: self.connection_gate.clone(),
-            projection: self.projection.clone(),
+            changes: self.changes.clone(),
+            publisher: self.publisher.clone(),
         }
     }
 }
@@ -63,7 +71,8 @@ impl<S: CredentialStore + 'static> Service<S> {
             test_api: None,
             browser: None,
             connection_gate: Arc::default(),
-            projection: Arc::new(Mutex::new(None)),
+            changes: Changes::default(),
+            publisher: Arc::default(),
             account: Arc::new(Mutex::new(Account {
                 epoch: 0,
                 unlock_task: None,
@@ -120,9 +129,15 @@ impl<S: CredentialStore + 'static> Service<S> {
         self.browser = Some(browser);
         self
     }
+    async fn account(&self) -> Tracked<'_, Account> {
+        self.changes.lock(&self.account).await
+    }
+    /// The state the SDK last published: a station text names its revision.
+    async fn published(&self) -> Option<State> {
+        self.publisher.get()?.published().await
+    }
+    /// The handler's state; the SDK assigns its revision.
     async fn snapshot(&self) -> State {
-        // Serialize projection so overlapping polls cannot publish older lifecycle state.
-        let mut projection = self.projection.lock().await;
         let account = {
             let data = self.account.lock().await;
             let mut state = data.state.clone();
@@ -134,11 +149,10 @@ impl<S: CredentialStore + 'static> Service<S> {
             }
             state
         };
-        let mut state = if account.account == "connected"
+        if account.account == "connected"
             && let Some(runtime) = &self.runtime
         {
             let mut state = runtime.state().await;
-            state.revision = state.revision.saturating_add(account.revision);
             if state.account != "expired" {
                 state.account = account.account;
             }
@@ -146,20 +160,14 @@ impl<S: CredentialStore + 'static> Service<S> {
             state
         } else {
             account
-        };
-        state.revision = projection.as_ref().map_or(0, |previous| previous.revision);
-        if projection.as_ref() != Some(&state) {
-            state.revision = state.revision.saturating_add(1);
         }
-        *projection = Some(state.clone());
-        state
     }
     async fn reconcile(&self) {
         let Some(auth) = &self.auth else {
             return;
         };
         let preserve = {
-            let account = self.account.lock().await;
+            let account = self.account().await;
             ["connected", "connecting", "restricted", "unavailable"]
                 .contains(&account.state.account.as_str())
                 || account
@@ -172,9 +180,8 @@ impl<S: CredentialStore + 'static> Service<S> {
             return;
         }
         if let Err(error) = auth.disconnect().await {
-            let mut a = self.account.lock().await;
+            let mut a = self.account().await;
             a.state.error = Some(normalize(error));
-            a.state.revision += 1;
         }
     }
     async fn connection_api(&self) -> Result<crate::Api, auth::Error> {
@@ -208,7 +215,7 @@ impl<S: CredentialStore + 'static> Service<S> {
             },
             Err(_) => Err(crate::Error::Authentication),
         };
-        let mut account = self.account.lock().await;
+        let mut account = self.account().await;
         if account.epoch != epoch {
             drop(account);
             self.reconcile().await;
@@ -218,7 +225,6 @@ impl<S: CredentialStore + 'static> Service<S> {
         account.unlock_task = None;
         account.state.prompt = None;
         account.prompt_deadline = None;
-        account.state.revision += 1;
         match result {
             Ok(api) => {
                 if let Some(runtime) = &self.runtime {
@@ -263,7 +269,7 @@ impl<S: CredentialStore + 'static> Service<S> {
         self.finish_restore(0, result).await;
     }
     async fn finish_restore(&self, epoch: u64, result: Result<bool, auth::Error>) {
-        let mut account = self.account.lock().await;
+        let mut account = self.account().await;
         if account.epoch != epoch {
             drop(account);
             if result == Ok(true) {
@@ -277,7 +283,6 @@ impl<S: CredentialStore + 'static> Service<S> {
                 if account.unlock_task.is_none() {
                     account.state.actions = vec!["cancel".into()];
                 }
-                account.state.revision += 1;
                 drop(account);
                 self.finish_connection(epoch, self.connection_api().await)
                     .await;
@@ -291,13 +296,12 @@ impl<S: CredentialStore + 'static> Service<S> {
                     "connect".into()
                 }];
                 account.state.error = outcome.err().map(normalize);
-                account.state.revision += 1;
             }
         }
     }
     async fn unlock(&self) -> Result<(), ErrorCode> {
         let auth = self.auth.clone().ok_or(ErrorCode::Unsupported)?;
-        let mut account = self.account.lock().await;
+        let mut account = self.account().await;
         if !account
             .state
             .actions
@@ -307,7 +311,6 @@ impl<S: CredentialStore + 'static> Service<S> {
             return Err(ErrorCode::Conflict);
         }
         account.epoch += 1;
-        account.state.revision += 1;
         account.state.account = "connecting".into();
         account.state.actions.clear();
         account.state.error = None;
@@ -320,7 +323,7 @@ impl<S: CredentialStore + 'static> Service<S> {
                         .await
                 }
                 Err(error) => {
-                    let mut account = this.account.lock().await;
+                    let mut account = this.account().await;
                     if account.epoch == epoch {
                         account.unlock_task = None;
                         account.state.account = "disconnected".into();
@@ -330,7 +333,6 @@ impl<S: CredentialStore + 'static> Service<S> {
                         } else {
                             normalize(error)
                         });
-                        account.state.revision += 1;
                     }
                 }
             }
@@ -347,7 +349,7 @@ impl<S: CredentialStore + 'static> Service<S> {
             false
         };
         let (epoch, start) = {
-            let mut a = self.account.lock().await;
+            let mut a = self.account().await;
             if a.unlock_task.is_some()
                 || a.state.actions.iter().any(|action| action == "unlock")
                 || (a.state.account == "connected" && !reconnect)
@@ -356,7 +358,6 @@ impl<S: CredentialStore + 'static> Service<S> {
             }
             auth.cancel();
             a.epoch += 1;
-            a.state.revision += 1;
             a.state.account = "connecting".into();
             a.state.backend = "available".into();
             a.state.prompt = None;
@@ -375,23 +376,30 @@ impl<S: CredentialStore + 'static> Service<S> {
             {
                 *cleanup = None;
             }
-            if this.account.lock().await.epoch != epoch {
+            if this.account().await.epoch != epoch {
                 return;
             }
             let request = uuid::Uuid::new_v4().to_string();
             let mut opened = false;
             let mut signin_started = false;
-            let result=async {
-                let attempt=auth.start_prepared(start).await?;
+            let result = async {
+                let attempt = auth.start_prepared(start).await?;
                 signin_started = true;
-                let url=attempt.prompt.verification_url.clone();
+                let url = attempt.prompt.verification_url.clone();
                 let requested = {
-                    let mut a=this.account.lock().await;
-                    if a.epoch!=epoch {return Err(auth::Error::Cancelled);}
-                    let remaining=attempt.remaining_seconds().max(1);
-                    a.state.prompt=Some(Prompt {verification_url:url.clone(),user_code:attempt.prompt.user_code.clone(),expires_in:remaining});
-                    a.prompt_deadline=Some(tokio::time::Instant::now()+std::time::Duration::from_secs(remaining));
-                    a.state.revision += 1;
+                    let mut a = this.account().await;
+                    if a.epoch != epoch {
+                        return Err(auth::Error::Cancelled);
+                    }
+                    let remaining = attempt.remaining_seconds().max(1);
+                    a.state.prompt = Some(Prompt {
+                        verification_url: url.clone(),
+                        user_code: attempt.prompt.user_code.clone(),
+                        expires_in: remaining,
+                    });
+                    a.prompt_deadline = Some(
+                        tokio::time::Instant::now() + std::time::Duration::from_secs(remaining),
+                    );
                     // A retained browser lease fences only another browser open.
                     // The code can still be confirmed on a phone.
                     if cleanup.is_none() {
@@ -408,7 +416,8 @@ impl<S: CredentialStore + 'static> Service<S> {
                 let Some(requested) = requested else {
                     return auth.complete(attempt).await;
                 };
-                let completion=auth.complete(attempt);tokio::pin!(completion);
+                let completion = auth.complete(attempt);
+                tokio::pin!(completion);
                 tokio::select! {
                     result=&mut completion=>result,
                     requested=requested=>{
@@ -416,11 +425,12 @@ impl<S: CredentialStore + 'static> Service<S> {
                         *cleanup = Some(request.clone());
                         browser.open(&url,&request).await.map_err(|_|auth::Error::Unavailable)?;
                         opened=true;
-                        if this.account.lock().await.epoch!=epoch {return Err(auth::Error::Cancelled);}
+                        if this.account().await.epoch!=epoch {return Err(auth::Error::Cancelled);}
                         completion.await
                     }
                 }
-            }.await;
+            }
+            .await;
             // An already dispatched window mutation is settled and closed before Home.
             let closed = if cleanup.as_deref() == Some(request.as_str()) {
                 let result = browser.close(&request).await;
@@ -437,17 +447,16 @@ impl<S: CredentialStore + 'static> Service<S> {
                     .map(|_| ())
                     .map_err(|_| auth::Error::Unavailable)
             });
-            if this.account.lock().await.epoch != epoch {
+            if this.account().await.epoch != epoch {
                 this.reconcile().await;
                 return;
             }
             {
-                let mut a = this.account.lock().await;
+                let mut a = this.account().await;
                 a.browser_request = None;
                 a.state.prompt = None;
                 a.prompt_deadline = None;
                 a.state.actions = vec!["cancel".into()];
-                a.state.revision += 1;
             }
             match result {
                 Ok(()) => {
@@ -455,9 +464,8 @@ impl<S: CredentialStore + 'static> Service<S> {
                         .await
                 }
                 Err(error) => {
-                    let mut a = this.account.lock().await;
+                    let mut a = this.account().await;
                     if a.epoch == epoch {
-                        a.state.revision += 1;
                         a.state.account = if error == auth::Error::Expired {
                             "expired"
                         } else {
@@ -474,16 +482,15 @@ impl<S: CredentialStore + 'static> Service<S> {
                     }
                 }
             }
-            let current = this.account.lock().await.epoch == epoch;
+            let current = this.account().await.epoch == epoch;
             if opened
                 && closed.is_ok()
                 && current
                 && let Err(error) = browser.home(&request).await
             {
-                let mut a = this.account.lock().await;
+                let mut a = this.account().await;
                 if a.epoch == epoch {
                     a.state.error = Some(error);
-                    a.state.revision += 1;
                 }
             }
             this.reconcile().await;
@@ -491,7 +498,7 @@ impl<S: CredentialStore + 'static> Service<S> {
         Ok(())
     }
     async fn authorize(&self) -> Result<(), ErrorCode> {
-        let mut a = self.account.lock().await;
+        let mut a = self.account().await;
         if a.state.account != "connecting" {
             return Err(ErrorCode::Conflict);
         }
@@ -501,11 +508,10 @@ impl<S: CredentialStore + 'static> Service<S> {
             .send(())
             .map_err(|_| ErrorCode::Conflict)?;
         a.state.actions = vec!["cancel".into()];
-        a.state.revision += 1;
         Ok(())
     }
     async fn cancel(&self) {
-        let mut a = self.account.lock().await;
+        let mut a = self.account().await;
         if a.state.account != "connecting" || a.unlock_task.is_some() {
             return;
         }
@@ -514,7 +520,6 @@ impl<S: CredentialStore + 'static> Service<S> {
             a.state.error = error.map(normalize);
         }
         a.epoch += 1;
-        a.state.revision += 1;
         a.state.prompt = None;
         a.browser_request = None;
         a.state.account = "disconnected".into();
@@ -569,9 +574,9 @@ impl<S: CredentialStore + 'static> TextsHandler for Service<S> {
         Box::pin(async move {
             use arinn_music_common::fixed_texts::{provider_name, resolved};
             use arinn_protocol::localization::Scope;
-            // Read the last assigned projection, never call snapshot() or
+            // Read the last published state, never call snapshot() or
             // materialize a catalogue/HTTP request just for localization.
-            let state = self.projection.lock().await.clone();
+            let state = self.published().await;
             let mut result = Vec::new();
             for (index, request) in requests.iter().enumerate() {
                 let key = if provider_name(request, "Yandex Music") {
@@ -600,6 +605,13 @@ impl<S: CredentialStore + 'static> TextsHandler for Service<S> {
     }
 }
 impl<S: CredentialStore + 'static> MusicHandler for Service<S> {
+    fn attach(&self, publisher: MusicPublisher) {
+        if let Some(runtime) = &self.runtime {
+            runtime.attach(publisher.clone());
+        }
+        self.changes.attach(publisher.clone());
+        let _ = self.publisher.set(publisher);
+    }
     fn supports_assets(&self) -> bool {
         true
     }
@@ -624,7 +636,7 @@ impl<S: CredentialStore + 'static> MusicHandler for Service<S> {
         query: Query,
     ) -> Pin<Box<dyn Future<Output = Result<MusicCatalogue, ErrorCode>> + Send + '_>> {
         Box::pin(async move {
-            if self.account.lock().await.state.account != "connected" {
+            if self.account().await.state.account != "connected" {
                 return Err(ErrorCode::PermissionDenied);
             }
             self.runtime
@@ -647,7 +659,7 @@ impl<S: CredentialStore + 'static> MusicHandler for Service<S> {
                 "disconnect" => {
                     let auth = self.auth.as_ref().ok_or(ErrorCode::Unsupported)?;
                     {
-                        let mut a = self.account.lock().await;
+                        let mut a = self.account().await;
                         if a.unlock_task.is_some()
                             || a.state.actions.iter().any(|action| action == "unlock")
                         {
@@ -658,20 +670,18 @@ impl<S: CredentialStore + 'static> MusicHandler for Service<S> {
                         a.state.prompt = None;
                         a.state.account = "disconnected".into();
                         a.state.actions = vec!["connect".into()];
-                        a.state.revision += 1;
                     }
                     if let Some(runtime) = &self.runtime {
                         runtime.disconnected().await;
                     }
                     if let Err(error) = auth.disconnect().await {
-                        let mut account = self.account.lock().await;
+                        let mut account = self.account().await;
                         account.state.error = Some(normalize(error));
-                        account.state.revision += 1;
                         return Err(normalize(error));
                     }
                 }
                 _ => {
-                    if self.account.lock().await.state.account != "connected" {
+                    if self.account().await.state.account != "connected" {
                         return Err(ErrorCode::PermissionDenied);
                     }
                     // Do not cancel a command after local commit has begun.
@@ -690,11 +700,10 @@ impl<S: CredentialStore + 'static> MusicHandler for Service<S> {
     fn reset(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
             {
-                let mut account = self.account.lock().await;
+                let mut account = self.account().await;
                 if let Some(task) = account.unlock_task.take() {
                     task.abort();
                     account.epoch += 1;
-                    account.state.revision += 1;
                     account.state.account = "disconnected".into();
                     account.state.actions = vec!["unlock".into()];
                     account.state.error = Some(ErrorCode::PermissionDenied);
@@ -837,29 +846,32 @@ mod tests {
         validate_resolved(&catalog, &requests, &result).unwrap();
         assert_eq!(catalog.locales, ["ru"]);
         assert!(!TextsHandler::translations(&service)["ru"].is_empty());
-        assert!(service.projection.lock().await.is_none());
+        assert!(service.published().await.is_none());
     }
+    /// ADR-0147, SY-01: account lifecycle changes reach the SDK's
+    /// publisher; a state read does not.
     #[tokio::test]
-    async fn account_lifecycle_never_decreases_projected_revision() {
+    async fn account_lifecycle_changes_are_reported_to_the_publisher() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let service: Service = Service::new(None);
-        {
-            let mut a = service.account.lock().await;
-            a.state.account = "connected".into();
-            a.state.revision = 100;
-        }
-        let connected = service.snapshot().await;
-        {
-            let mut a = service.account.lock().await;
-            a.state.account = "disconnected".into();
-            a.state.revision = 2;
-        }
-        let disconnected = service.snapshot().await;
-        assert!(disconnected.revision > connected.revision);
-        assert_eq!(service.snapshot().await.revision, disconnected.revision);
-        {
-            service.account.lock().await.state.account = "connecting".into();
-        }
-        assert!(service.snapshot().await.revision > disconnected.revision);
+        let changes = Arc::new(AtomicUsize::new(0));
+        let counted = changes.clone();
+        service.changes.on_change(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        let before = service.snapshot().await;
+        assert_eq!(changes.load(Ordering::SeqCst), 0, "a read is not a change");
+        service.finish_restore(0, Err(auth::Error::Locked)).await;
+        assert_eq!(changes.load(Ordering::SeqCst), 1);
+        let after = service.snapshot().await;
+        assert!(after != before);
+        assert_eq!(after.actions, ["unlock"]);
+        service.finish_restore(1, Ok(false)).await;
+        assert_eq!(
+            changes.load(Ordering::SeqCst),
+            1,
+            "a stale attempt changes nothing"
+        );
     }
     #[tokio::test]
     async fn missing_client_identity_has_no_connect_action_or_secret_prompt() {

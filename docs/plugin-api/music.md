@@ -21,7 +21,8 @@ owner/generation loss invalidates that pending identity. Refresh confirmed state
 before another transport action.
 
 `GetState(generation)` returns revision, catalogue_revision, backend, account,
-prompt, facets, actions, session, playback, position_us, current, history,
+prompt, facets, actions, session, playback, position_us, position_at_us,
+position_rate, current, history,
 upcoming, continuous, station, refill, catalogue_loading, feedback, pinned and
 error. `feedback` is empty, liked or disliked, based on confirmed provider actions;
 `pinned` describes the current station. Enum values and limits are validated by
@@ -29,6 +30,37 @@ error. `feedback` is empty, liked or disliked, based on confirmed provider actio
 A queue retains at most 32 historical and 64 upcoming occurrences. Repeated
 finite-playlist tracks have distinct occurrence IDs. Artwork is an opaque asset
 ID, never a shell-loadable filesystem path or remote URL.
+
+### State publication
+
+The SDK owns `revision` ([ADR-0147](../adr/0147-one-state-synchronization-model-on-every-boundary.md)):
+it compares each state the handler reports with the last one it published and
+assigns the next revision only when the content changed. A revision set by the
+handler is ignored. `MusicHandler::attach` hands the provider a `MusicPublisher`;
+the provider calls `notify` after every change of its state, including changes
+it observes itself, such as the player reaching the next track or a scan
+ending. The SDK then reads the state and emits `StateChanged(generation,
+revision)` when it changed. `GetState` and `Command` read the handler too, so
+they never return content older than their revision, and polling is only
+recovery. A state read that fails keeps the last published state. Texts bound to
+a station's revision use `MusicPublisher::published`, the state as last
+published. Provider-private music crates share one change hook,
+`arinn_music_common::changes`, whose tracked lock notifies on every mutable
+access.
+
+### Position anchor
+
+`position_us` is the position observed at `position_at_us`, `CLOCK_MONOTONIC` in
+microseconds, and advances at `position_rate` thousandths of real time: 1000
+while playing, 0 while paused, stopped or unknown, at most 4000. Both fields
+default to 0; a state without an anchor stays valid and its position is a plain
+reading. A rate above 0 requires `playing` and a nonzero `position_at_us`. The
+SDK stamps a state without an anchor at its read time. `State::position_now(now)`
+extrapolates and stops at the current track's duration. A position on the
+published trajectory within 0.5 s is not a change, so two reads at one revision
+may carry different points of the same trajectory; a seek, pause, rate change or
+larger drift is a change. Until the shell interpolates (state synchronization
+step 3c), it shows `position_us` from its latest read.
 
 `GetPage(generation, query)` takes facet, parent, search and token. Facets are
 tracks, albums, artists, playlists and selections. Pages contain generation,

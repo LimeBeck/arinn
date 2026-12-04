@@ -59,7 +59,7 @@ Checked and not defects: `MediaCatalog` clears links on a failed association rea
 
 ### Providers
 
-The SDK store stays as it is. Music gets the same treatment: `MusicService` publishes every state change through its update channel, the provider bumps the state revision on each published change, and playback position is an anchor (position, timestamp, rate) so that progress does not bump the revision.
+The SDK store stays as it is. Music gets the same treatment: the provider tells `MusicService` about every change through `MusicPublisher`, the SDK publishes the state with a new revision when its content changed and emits `StateChanged`, and playback position is an anchor (position, timestamp, rate) so that progress does not bump the revision. The SDK owns the music revision as the store owns the capability revision ([music protocol](../plugin-api/music.md#state-publication)).
 
 ### Daemon
 
@@ -92,7 +92,7 @@ Each step is one or more ordinary tasks (one issue, one branch, one pull request
 | 1e | SY-10: desktop provider keeps the last good catalogue on discovery failure; reporting a degraded backend needs an SDK change and is not included | No | 0 | Done in [#921](https://github.com/LimeBeck/arinn/pull/921) |
 | 1f | SY-12: map provider `Internal` to `Internal` | No | 0; a trivial test-file merge with 1c | Done in [#921](https://github.com/LimeBeck/arinn/pull/921) |
 | 2 | `PublishedStateClient` and its tests; migrate `DownloadCatalog`, then one catalogue per pull request (media, library, browser, settings, browse, return association, system status, backend status) | No | 0 | Not started |
-| 3a | Music state signals in the SDK and the music protocol document; position as anchor | Yes (SDK, pre-stable music protocol) | 0; sequenced with [#707](https://github.com/LimeBeck/arinn/issues/707) | Not started |
+| 3a | Music state signals in the SDK and the music protocol document; position as anchor | Yes (SDK, pre-stable music protocol) | 0; sequenced with [#707](https://github.com/LimeBeck/arinn/issues/707) | In review |
 | 3b | Daemon music watcher on the shared pattern with `Daemon1.StateChanged` for `music` | No | 3a | Not started |
 | 3c | `MusicCatalog` and `MusicRoom` on `PublishedStateClient`; polling timers removed except recovery | No | 2, 3b | Not started |
 | 4a | Operation visibility: additive `Operation1` method and SDK command results with the published revision | Yes | 3a merged | Not started |

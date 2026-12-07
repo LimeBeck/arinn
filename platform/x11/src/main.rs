@@ -532,6 +532,15 @@ async fn refresh(actor: &Arc<Mutex<Actor>>, unlocked: bool) -> Result<Update> {
     let actor = actor.clone();
     tokio::task::spawn_blocking(move || actor.lock().unwrap().refresh(unlocked)).await?
 }
+/// The instant the snapshot was read. Publication and the shell and power
+/// checks happen afterwards and must not move this time (ADR-0148).
+async fn read_snapshot(
+    actor: &Arc<Mutex<Actor>>,
+    unlocked: bool,
+) -> Result<(Update, tokio::time::Instant)> {
+    let update = refresh(actor, unlocked).await?;
+    Ok((update, tokio::time::Instant::now()))
+}
 async fn raise_deferred(actor: &Arc<Mutex<Actor>>) -> Result<()> {
     let actor = actor.clone();
     tokio::task::spawn_blocking(move || actor.lock().unwrap().raise_deferred()).await?
@@ -609,6 +618,19 @@ fn activation_outcome(
     } else {
         None
     }
+}
+/// `expired` compares the snapshot's read time with the deadline, not the
+/// time after publication. A slow commit must not turn a timely read into
+/// `Timeout`.
+fn read_after_deadline(refreshed_at: tokio::time::Instant, deadline: tokio::time::Instant) -> bool {
+    refreshed_at >= deadline
+}
+/// A watch event during publication makes the snapshot stale, so the outcome
+/// waits for the next refresh. An activation that the stale snapshot already
+/// showed before the deadline stays observed: the next refresh acknowledges
+/// it, or returns `NotFound` when the row is gone (ADR-0148).
+fn observed_before_publish(active: bool, read_too_late: bool, seen_now: bool) -> bool {
+    seen_now || (active && !read_too_late)
 }
 #[allow(clippy::too_many_arguments)] // Four existing transport proxies and one inventory fence.
 async fn publish(
@@ -891,11 +913,18 @@ async fn run(actor: &Arc<Mutex<Actor>>, power: &mut power_owner::PowerOwner) -> 
             || tokio::time::Instant::now() + ACTIVATION_WAIT,
             |a| a.deadline,
         );
-        let (update, completion) = tokio::select! {
-            _ = tick.tick() => (refresh(actor, unlocked(&c).await).await?, None),
-            _ = changes.notified() => (refresh(actor, unlocked(&c).await).await?, None),
+        let (update, completion, refreshed_at) = tokio::select! {
+            _ = tick.tick() => {
+                let (update, refreshed_at) = read_snapshot(actor, unlocked(&c).await).await?;
+                (update, None, refreshed_at)
+            },
+            _ = changes.notified() => {
+                let (update, refreshed_at) = read_snapshot(actor, unlocked(&c).await).await?;
+                (update, None, refreshed_at)
+            },
             _ = tokio::time::sleep_until(deadline), if activation.is_some() => {
-                (refresh(actor, unlocked(&c).await).await?, None)
+                let (update, refreshed_at) = read_snapshot(actor, unlocked(&c).await).await?;
+                (update, None, refreshed_at)
             },
             pending = rx.recv() => {
                 let pending = pending.ok_or_else(|| anyhow::anyhow!("control streams ended"))?;
@@ -914,6 +943,7 @@ async fn run(actor: &Arc<Mutex<Actor>>, power: &mut power_owner::PowerOwner) -> 
                 let mark = watch.as_ref().map_or(0, |w| w.activations.mark());
                 let deadline = tokio::time::Instant::now() + ACTIVATION_WAIT;
                 let (error, update, target) = apply(actor, pending.command, allowed).await?;
+                let refreshed_at = tokio::time::Instant::now();
                 match target {
                     Some(xid) => {
                         activation = Some(Activation {
@@ -923,9 +953,9 @@ async fn run(actor: &Arc<Mutex<Actor>>, power: &mut power_owner::PowerOwner) -> 
                             seen: false,
                             done: pending.done,
                         });
-                        (update, None)
+                        (update, None, refreshed_at)
                     }
-                    None => (update, Some((pending.done, error))),
+                    None => (update, Some((pending.done, error)), refreshed_at),
                 }
             },
             ended = tasks.join_next() => { ended.ok_or_else(|| anyhow::anyhow!("pollers ended"))???; anyhow::bail!("poller ended"); },
@@ -963,12 +993,34 @@ async fn run(actor: &Arc<Mutex<Actor>>, power: &mut power_owner::PowerOwner) -> 
         if let Some((done, error)) = completion {
             let _ = done.send(error);
         }
+        // A watch event during publication means this snapshot is already
+        // stale. Consume it and wake the next iteration, which reads again.
+        let changed_during_publish = tokio::select! {
+            biased;
+            _ = changes.notified() => true,
+            _ = std::future::ready(()) => false,
+        };
+        if changed_during_publish {
+            changes.notify_one();
+            if let Some(waiting) = activation.as_mut() {
+                let seen = watch.as_ref().is_some_and(|w| {
+                    w.activations
+                        .seen_by(waiting.mark, waiting.xid, waiting.deadline.into_std())
+                });
+                let late = read_after_deadline(refreshed_at, waiting.deadline);
+                if observed_before_publish(update.snapshot.active == Some(waiting.xid), late, seen)
+                {
+                    waiting.seen = true;
+                }
+            }
+            continue;
+        }
         if let Some(mut waiting) = activation.take() {
             let seen = watch.as_ref().is_some_and(|w| {
                 w.activations
                     .seen_by(waiting.mark, waiting.xid, waiting.deadline.into_std())
             });
-            let expired = tokio::time::Instant::now() >= waiting.deadline;
+            let expired = read_after_deadline(refreshed_at, waiting.deadline);
             match activation_outcome(waiting.xid, &update.snapshot, waiting.seen, seen, expired) {
                 Some(error) => {
                     let _ = waiting.done.send(error);
@@ -1252,6 +1304,21 @@ mod tests {
             activation_outcome(1, &snapshot(&[1, 2], Some(1)), false, false, true),
             Some("Timeout")
         );
+    }
+    /// ADR-0148: publication runs after the snapshot is read. Crossing the
+    /// deadline there does not make a timely read late, and a watch event
+    /// during that publication keeps an observation the stale snapshot
+    /// already made. A late snapshot does not.
+    #[test]
+    fn publication_does_not_move_the_snapshot_time() {
+        let deadline = tokio::time::Instant::now();
+        let read_at = deadline - std::time::Duration::from_millis(1);
+        assert!(!read_after_deadline(read_at, deadline));
+        assert!(read_after_deadline(deadline, deadline));
+        assert!(observed_before_publish(true, false, false));
+        assert!(!observed_before_publish(true, true, false));
+        assert!(observed_before_publish(false, true, true));
+        assert!(!observed_before_publish(false, false, false));
     }
     /// ADR-0147: only an accepted activation waits, for the window its token
     /// names; a refused activation and a close are answered at once.

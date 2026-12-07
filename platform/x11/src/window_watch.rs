@@ -27,6 +27,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::JoinHandle,
+    time::Instant,
 };
 use tokio::sync::Notify;
 use x11rb::{
@@ -37,18 +38,18 @@ use x11rb::{
 
 /// How long the watch thread blocks before it looks at its stop flag.
 const POLL_MS: i32 = 250;
-/// Activations kept for `Activations::seen_since`. A caller whose mark is
+/// Activations kept for `Activations::seen_by`. A caller whose mark is
 /// older relies on the snapshot's active window alone.
 const KEPT: usize = 64;
 
-/// Windows in the order they became active, with a running count.
+/// Windows in the order they became active, with the time of each record.
 #[derive(Default)]
-pub struct Activations(Mutex<(u64, VecDeque<Window>)>);
+pub struct Activations(Mutex<(u64, VecDeque<(Instant, Window)>)>);
 impl Activations {
     fn push(&self, xid: Window) {
         let mut log = self.0.lock().unwrap();
         log.0 += 1;
-        log.1.push_back(xid);
+        log.1.push_back((Instant::now(), xid));
         if log.1.len() > KEPT {
             log.1.pop_front();
         }
@@ -57,14 +58,16 @@ impl Activations {
     pub fn mark(&self) -> u64 {
         self.0.lock().unwrap().0
     }
-    /// Whether `xid` became active after `mark` was taken.
-    pub fn seen_since(&self, mark: u64, xid: Window) -> bool {
+    /// Whether `xid` became active after `mark` and at or before `deadline`.
+    /// A record made while the deadline branch is already refreshing does not
+    /// count: that activation was not observed within the wait (ADR-0148).
+    pub fn seen_by(&self, mark: u64, xid: Window, deadline: Instant) -> bool {
         let log = self.0.lock().unwrap();
         let first = log.0 - log.1.len() as u64;
         log.1
             .iter()
             .enumerate()
-            .any(|(i, &active)| first + i as u64 >= mark && active == xid)
+            .any(|(i, &(at, active))| first + i as u64 >= mark && active == xid && at <= deadline)
     }
 }
 
@@ -328,20 +331,21 @@ mod tests {
             seen()
         };
         desktop.inventory(&[first, second], second)?;
-        assert!(until(&|| watch.activations.seen_since(0, second)).await);
+        let now = || Instant::now();
+        assert!(until(&|| watch.activations.seen_by(0, second, now())).await);
         let mark = watch.activations.mark();
-        assert!(!watch.activations.seen_since(mark, second));
+        assert!(!watch.activations.seen_by(mark, second, now()));
         desktop.set_net_active_window(&[first])?;
         desktop.c.sync()?;
-        assert!(until(&|| watch.activations.seen_since(mark, first)).await);
+        assert!(until(&|| watch.activations.seen_by(mark, first, now())).await);
         desktop.set_net_active_window(&[second])?;
         desktop.c.sync()?;
-        assert!(until(&|| watch.activations.seen_since(mark, second)).await);
-        assert!(watch.activations.seen_since(mark, first));
+        assert!(until(&|| watch.activations.seen_by(mark, second, now())).await);
+        assert!(watch.activations.seen_by(mark, first, now()));
         assert!(
             !watch
                 .activations
-                .seen_since(watch.activations.mark(), first)
+                .seen_by(watch.activations.mark(), first, now())
         );
         Ok(())
     }
@@ -355,8 +359,21 @@ mod tests {
             log.push(100 + xid);
         }
         assert_eq!(log.mark(), mark + KEPT as u64 + 1);
-        assert!(!log.seen_since(mark, 7), "dropped from the log");
-        assert!(log.seen_since(mark, 100));
-        assert!(!log.seen_since(log.mark(), 100));
+        let now = Instant::now();
+        assert!(!log.seen_by(mark, 7, now), "dropped from the log");
+        assert!(log.seen_by(mark, 100, now));
+        assert!(!log.seen_by(log.mark(), 100, now));
+    }
+
+    /// ADR-0148: an activation recorded after the deadline is not an
+    /// observation within the wait.
+    #[test]
+    fn an_activation_recorded_after_the_deadline_does_not_count() {
+        let log = Activations::default();
+        let mark = log.mark();
+        let before = Instant::now() - std::time::Duration::from_secs(1);
+        log.push(7);
+        assert!(!log.seen_by(mark, 7, before));
+        assert!(log.seen_by(mark, 7, Instant::now()));
     }
 }

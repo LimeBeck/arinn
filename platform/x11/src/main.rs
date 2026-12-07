@@ -586,6 +586,9 @@ struct Activation {
 /// overtakes the inventory that shows the window active. A published
 /// snapshot that already shows a later active window still confirms an
 /// activation the watch saw before it: focus moved on after it succeeded.
+/// Once `expired` is set, the snapshot was read after the deadline, so its
+/// active window is not a timely observation. `seen_before` is: the watch
+/// records a time, and only a record at or before the deadline counts.
 fn activation_outcome(
     xid: u32,
     snapshot: &Snapshot,
@@ -593,7 +596,7 @@ fn activation_outcome(
     seen_now: bool,
     expired: bool,
 ) -> Option<&'static str> {
-    if snapshot.active == Some(xid) {
+    if !expired && snapshot.active == Some(xid) {
         Some("")
     } else if !snapshot.rows.iter().any(|r| r.xid == xid) {
         Some("NotFound")
@@ -961,9 +964,10 @@ async fn run(actor: &Arc<Mutex<Actor>>, power: &mut power_owner::PowerOwner) -> 
             let _ = done.send(error);
         }
         if let Some(mut waiting) = activation.take() {
-            let seen = watch
-                .as_ref()
-                .is_some_and(|w| w.activations.seen_since(waiting.mark, waiting.xid));
+            let seen = watch.as_ref().is_some_and(|w| {
+                w.activations
+                    .seen_by(waiting.mark, waiting.xid, waiting.deadline.into_std())
+            });
             let expired = tokio::time::Instant::now() >= waiting.deadline;
             match activation_outcome(waiting.xid, &update.snapshot, waiting.seen, seen, expired) {
                 Some(error) => {
@@ -1240,6 +1244,13 @@ mod tests {
         assert_eq!(
             activation_outcome(1, &snapshot(&[2], Some(9)), false, false, false),
             Some("NotFound")
+        );
+        // A snapshot read after the deadline does not prove the window was
+        // active within the two seconds. The watch must have recorded it
+        // before the deadline; that case is `seen_before`.
+        assert_eq!(
+            activation_outcome(1, &snapshot(&[1, 2], Some(1)), false, false, true),
+            Some("Timeout")
         );
     }
     /// ADR-0147: only an accepted activation waits, for the window its token

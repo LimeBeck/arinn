@@ -52,6 +52,7 @@ function fixture(options = {}) {
     const snapshots = [], acknowledgements = [], controls = [];
     let owner = ":1.10"; const polls = [], pollTargets = [], lost = [];
     let daemon = 'serving';
+    const timers = [];
     let activeWindow = activity;
     // Windows KWin does not activate when asked, as a focus-stealing
     // prevention or a slow X11 client can do.
@@ -65,7 +66,16 @@ function fixture(options = {}) {
         windowList: () => windows, windowAdded: signal(), windowRemoved: signal(),
         windowActivated: signal(), sendClientToScreen: (w, o) => { w.output = o; } };
     const context = vm.createContext({ workspace, Date: { now: () => now },
-        QTimer: class { constructor() { this.timeout = { connect: fn => { tick = fn; } }; } start() {} },
+        QTimer: class {
+            constructor() {
+                this.running = false;
+                this.interval = 0;
+                this.timeout = { connect: fn => { this.fn = fn; if (!tick) tick = fn; } };
+                timers.push(this);
+            }
+            start() { this.running = true; this.armedAt = now; }
+            stop() { this.running = false; }
+        },
         registerShortcut: (id, _label, keys, fn) => { shortcuts.push({ id, keys }); handlers[id] = fn; },
         print: line => { printed.push(line); channels.push('print'); },
         console: options.noConsole ? undefined : { warn: line => { printed.push(line); channels.push('warn'); } },
@@ -150,7 +160,18 @@ function fixture(options = {}) {
         media(action, token) { mediaControl([randomUUID(), action, token]); },
         mediaIdle() { mediaControl([]); },
         advance(ms) { now += ms; },
-        refresh() { tick(); }, lock(value) { locked = value; },
+        // The one-second watchdog is the first timer. A per-request deadline
+        // is a later timer; `due` fires it once its interval has elapsed.
+        refresh() { if (timers[0] && timers[0].fn) timers[0].fn(); },
+        due() {
+            for (const timer of timers.slice(1)) {
+                if (timer.running && timer.fn && now - timer.armedAt >= timer.interval) {
+                    timer.stop();
+                    timer.fn();
+                }
+            }
+        },
+        lock(value) { locked = value; },
         command(action, token) { control([randomUUID(), action, token]); },
         reconnect(value) { owner = value; tick(); },
         // 'silent' (name owned, nothing served), 'partial' (Daemon1 only) or 'serving'.
@@ -671,6 +692,31 @@ test('ADR-0147: an activation KWin never reports fails with Timeout and keeps th
     assert.equal(f.acknowledgements.length, acks + 1, 'a late activation completes nothing');
     for (let i = 0; i < 3; ++i) { f.advance(1000); f.controls.at(-1)([]); f.refresh(); }
     assert.equal(f.snapshots.at(-1).generation, generation, 'the platform generation survives');
+});
+
+test('ADR-0148: the activation deadline fires without waiting for the watchdog', () => {
+    const f = fixture();
+    const token = f.snapshots.at(-1).rows[0][0];
+    f.show();
+    f.refuseFocus(f.activity);
+    const acks = f.acknowledgements.length;
+    f.command('activate', token);
+    f.advance(1999); f.due();
+    assert.equal(f.acknowledgements.length, acks);
+    f.advance(1); f.due();
+    assert.deepEqual(f.acknowledgements.slice(acks).map(a => a[2]), ['Timeout']);
+});
+
+test('ADR-0148: a window reported active after the deadline is Timeout', () => {
+    const f = fixture();
+    const token = f.snapshots.at(-1).rows[0][0];
+    f.show();
+    f.refuseFocus(f.activity);
+    const acks = f.acknowledgements.length;
+    f.command('activate', token);
+    f.advance(2000);
+    f.focus(f.activity);
+    assert.deepEqual(f.acknowledgements.slice(acks).map(a => a[2]), ['Timeout']);
 });
 
 test('ADR-0147: an already active target, a vanished target and a reset generation', () => {

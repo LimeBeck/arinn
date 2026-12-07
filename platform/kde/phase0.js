@@ -398,7 +398,11 @@ workspace.windowAdded.connect(w => {
 workspace.windowActivated.connect(w => {
     report(w);
     if (playback && w && !isShell(w)) releasePlayback(false);
-    if (activation && w && activation.window === w) activation.observed = true;
+    if (activation && w && activation.window === w) {
+        if (Date.now() - activation.at >= activationWaitMs) {
+            if (!activation.dispatching) settleActivation("Timeout", "not_observed");
+        } else activation.observed = true;
+    }
     publishInventory();
 });
 workspace.windowRemoved.connect(w => {
@@ -441,7 +445,15 @@ let controllingAt = 0;
 // the activation still succeeded: it was observed (ADR-0148).
 const activationWaitMs = 2000;
 let activation = null;
+// The one-second watchdog can run nearly a second late, so each activation
+// keeps its own deadline. A report after that deadline is Timeout.
+const activationTimer = new QTimer();
+activationTimer.timeout.connect(() => {
+    if (activation && !activation.dispatching && !activation.observed && Date.now() - activation.at >= activationWaitMs)
+        settleActivation("Timeout", "not_observed");
+});
 function settleActivation(error, reason) {
+    activationTimer.stop();
     const pending = activation;
     if (!pending) return;
     activation = null;
@@ -586,10 +598,13 @@ function pollControl() {
                     const pending = activation = { window: w, complete, request: command[0],
                         at: Date.now(), dispatching: true, observed: false };
                     controllingAt = pending.at;
+                    activationTimer.interval = activationWaitMs;
+                    activationTimer.start();
                     handOff(w);
                     reportHome(false);
                     if (activation !== pending) return;
                     pending.dispatching = false;
+                    if (Date.now() - pending.at >= activationWaitMs) { settleActivation("Timeout", "not_observed"); return; }
                     if (workspace.activeWindow === w) pending.observed = true;
                     if (pending.observed) publishInventory();
                     return;

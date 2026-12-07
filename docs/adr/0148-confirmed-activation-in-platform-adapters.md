@@ -21,7 +21,7 @@ The wire stays as it is: same methods, arguments and error names. Only the meani
 - **Activation.** An adapter acknowledges `activate` with success only after it observes the target active. If it does not within 2 seconds, it acknowledges `Timeout`; a target that disappears meanwhile gives `NotFound`.
   - A target that is already active counts as observed at once.
   - The wait begins before the request is dispatched.
-  - The success acknowledgement follows the committed inventory that reflects the observation. It never overtakes an inventory that still shows the previous active window. An observed activation no longer times out while that publication completes.
+  - The success acknowledgement waits until the committed inventory is current. A client that reads the inventory after the acknowledgement sees the window state at that moment or later, never an inventory that the observation has made stale. If focus has already moved on, that inventory shows the later active window: the target was observed active, so the activation succeeded, and `Timeout` would be false. An observed activation no longer times out while that publication completes.
   - The 2-second wait stays well inside the daemon's 5-second execution budget and the 5-second `NextControl` heartbeat.
   - `close` still reports accepted dispatch.
 - **KWin observation.** The KWin adapter observes activation through `windowActivated` for the target, or `workspace.activeWindow` being the target after dispatch. KWin changes `activeWindow` only when it has activated a window, so this reads compositor state rather than echoing the request. A `windowActivated` reported while the adapter is still dispatching counts.

@@ -583,7 +583,9 @@ struct Activation {
 /// if the watch saw it active, because no committed inventory may show the
 /// activation. An activation the watch saw only after the refresh
 /// (`seen_now`) waits for the next one, so the acknowledgement never
-/// overtakes the inventory that shows the window active.
+/// overtakes the inventory that shows the window active. A published
+/// snapshot that already shows a later active window still confirms an
+/// activation the watch saw before it: focus moved on after it succeeded.
 fn activation_outcome(
     xid: u32,
     snapshot: &Snapshot,

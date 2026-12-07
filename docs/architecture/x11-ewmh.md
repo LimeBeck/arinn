@@ -161,7 +161,8 @@ Close acknowledges checked request dispatch. Activation is acknowledged only onc
 `_NET_ACTIVE_WINDOW` names the target, in a snapshot or among the activations the
 window watch recorded since just before dispatch. A value the watch records after
 the latest published snapshot waits for the next refresh and publication, so the
-acknowledgement follows the inventory that reflects it. Otherwise it fails with
+acknowledgement waits until the published inventory is current; if focus has
+already moved on, that inventory shows the later active window. Otherwise it fails with
 `Timeout` after 2 seconds, or `NotFound` if the window is gone
 ([ADR-0148](../adr/0148-confirmed-activation-in-platform-adapters.md)). The window
 manager keeps its focus and placement policy, so this is not proof of desktop

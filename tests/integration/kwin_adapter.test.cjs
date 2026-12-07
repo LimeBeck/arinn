@@ -613,6 +613,27 @@ test('ADR-0147: an activation is acknowledged only after the inventory showing i
     assert.deepEqual(f.acknowledgements.slice(before).map(a => a[2]), ['']);
 });
 
+test('ADR-0148: an activation observed before focus moves on succeeds once the inventory is current', () => {
+    const f = fixture({ deferInventory: true });
+    const flush = () => { while (f.commitReplies.length) f.commitReplies.shift()(); };
+    flush();
+    const token = f.snapshots.at(-1).rows[0][0];
+    f.show();
+    flush();
+    f.refuseFocus(f.activity);
+    const acks = f.acknowledgements.length;
+    f.command('activate', token);
+    f.focus(f.activity);
+    f.focus(f.home);
+    assert.equal(f.commitReplies.length, 1, 'the activation is being published');
+    f.commitReplies.shift()();
+    assert.equal(f.acknowledgements.length, acks, 'a commit the focus change made stale acknowledges nothing');
+    assert.equal(f.commitReplies.length, 1, 'the current inventory is being published');
+    f.commitReplies.shift()();
+    assert.equal(f.snapshots.at(-1).rows[0][3] & 1, 0, 'the inventory shows focus moved on');
+    assert.deepEqual(f.acknowledgements.slice(acks).map(a => a[2]), [''], 'the target was observed active');
+});
+
 test('ADR-0147: an observed target that vanishes before its inventory commits is NotFound', () => {
     const f = fixture({ deferInventory: true });
     const flush = () => { while (f.commitReplies.length) f.commitReplies.shift()(); };

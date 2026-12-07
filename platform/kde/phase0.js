@@ -436,7 +436,9 @@ let controllingAt = 0;
 // request. The wait stays well inside the daemon's 5-second execution budget
 // and the 5-second NextControl heartbeat. An observed activation is
 // acknowledged once the committed inventory is current, so the
-// acknowledgement never overtakes the inventory that shows it.
+// acknowledgement never overtakes the inventory that shows it. If focus has
+// already moved on, the current inventory shows the later active window and
+// the activation still succeeded: it was observed (ADR-0148).
 const activationWaitMs = 2000;
 let activation = null;
 function settleActivation(error, reason) {

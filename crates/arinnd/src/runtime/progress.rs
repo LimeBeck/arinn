@@ -42,8 +42,8 @@ impl Sent {
         }
     }
 }
-/// Forwarding state per (media provider, session).
-pub(super) type Progress = HashMap<(String, String), Sent>;
+/// Last forwarded samples by session id within one media watcher.
+pub(super) type Progress = HashMap<String, Sent>;
 
 fn monotonic_us() -> u64 {
     let mut time = libc::timespec {
@@ -76,59 +76,49 @@ fn current_position(session: &Session) -> i64 {
 }
 
 impl Core {
-    /// Decide which sessions of media provider `media` need a progress
-    /// update and send them. Called after every session import and tick.
-    pub(super) async fn forward_progress(&self, media: &str, sessions: &[Session]) {
+    /// Only accepted reads reach this method, including unchanged revisions.
+    pub(super) async fn forward_progress(&self, progress: &mut Progress, sessions: &[Session]) {
         let now = Instant::now();
         let mut updates = Vec::new();
+        let mut linked = HashSet::new();
+        for session in sessions
+            .iter()
+            .filter(|s| s.has_content && s.content.capability == "library")
         {
-            let mut progress = self.progress.lock().await;
-            let linked: Vec<&Session> = sessions
-                .iter()
-                .filter(|s| s.has_content && s.content.capability == "library")
-                .collect();
-            for session in &linked {
-                let key = (media.to_owned(), session.id.clone());
-                let position = current_position(session);
-                let playing = session.state == "playing";
-                let ended = media::ended(&session.state);
-                let send = match progress.get(&key) {
-                    None => true,
-                    Some(sent) => {
-                        sent.playing != playing
-                            || sent.ended != ended
-                            || sent.content != session.content.local_id
-                            || (position - sent.expected(now)).abs() > SEEK_THRESHOLD_US
-                            || (playing && now.duration_since(sent.at) >= PROGRESS_INTERVAL)
-                    }
+            linked.insert(session.id.as_str());
+            let position = current_position(session);
+            let playing = session.state == "playing";
+            let ended = media::ended(&session.state);
+            let send = match progress.get(&session.id) {
+                None => true,
+                Some(sent) => {
+                    sent.playing != playing
+                        || sent.ended != ended
+                        || sent.library != session.content.provider_id
+                        || sent.content != session.content.local_id
+                        || (position - sent.expected(now)).abs() > SEEK_THRESHOLD_US
+                        || (playing && now.duration_since(sent.at) >= PROGRESS_INTERVAL)
+                }
+            };
+            if send {
+                let sent = Sent {
+                    at: now,
+                    position_us: position,
+                    duration_us: session.duration_us,
+                    playing,
+                    ended,
+                    library: session.content.provider_id.clone(),
+                    content: session.content.local_id.clone(),
                 };
-                if send {
-                    let sent = Sent {
-                        at: now,
-                        position_us: position,
-                        duration_us: session.duration_us,
-                        playing,
-                        ended,
-                        library: session.content.provider_id.clone(),
-                        content: session.content.local_id.clone(),
-                    };
-                    updates.push(sent.clone());
-                    progress.insert(key, sent);
-                }
+                updates.push(sent.clone());
+                progress.insert(session.id.clone(), sent);
             }
-            // A session that is gone was stopped: forward where it ended.
-            let gone: Vec<_> = progress
-                .keys()
-                .filter(|(m, s)| m == media && !linked.iter().any(|l| &l.id == s))
-                .cloned()
-                .collect();
-            for key in gone {
-                if let Some(mut sent) = progress.remove(&key) {
-                    sent.position_us = sent.expected(now);
-                    sent.playing = false;
-                    updates.push(sent);
-                }
-            }
+        }
+        // Only a disappearance between trustworthy observations implies a stop.
+        for (_, mut sent) in progress.extract_if(|id, _| !linked.contains(id.as_str())) {
+            sent.position_us = sent.expected(now);
+            sent.playing = false;
+            updates.push(sent);
         }
         for sent in updates {
             self.set_progress(sent).await;

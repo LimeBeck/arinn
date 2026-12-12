@@ -60,6 +60,17 @@ The MediaProvider base stays MPRIS-compatible. Rich features are separate typed 
 
 Library launch returns a content `EntityRef` and calls the selected `MediaOpen1` provider through daemon routing. The daemon forwards progress of library-linked sessions to `SetProgress` on first sight, on play/pause changes, on seeks over 2 s, every 5 s while playing and on stop; `ended` is sent only for the `ended` session state, a player-confirmed end of file ([ADR-0061](../adr/0061-playback-progress-forwarding.md), [ADR-0063](../adr/0063-ended-session-state.md)). The media session reports the same content ref. The library provider receives progress through a daemon subscription and writes resume every 5 s and on pause, seek, end and stop. Only the library is the persistent source of truth; mpv watch-later never becomes a second resume store for Arinn-managed sessions.
 
+The daemon extrapolates a playing position only after the media watcher accepts
+a session read. A successful unchanged revision confirms the previous anchor
+([ADR-0122](../adr/0122-revision-aware-provider-polling.md)). A failed read or
+rejected import keeps the last complete snapshot for consumers. The watcher
+drops its forwarding history on either error, an unavailable backend or a new
+registration. The first valid session after recovery starts a fresh history.
+If the recovered snapshot is empty, the library keeps its last saved position
+without a synthetic stop covering the outage. The
+[private-bus tests](../../crates/arinnd/src/runtime/progress_tests.rs) exercise
+failure and recovery as well as normal forwarding.
+
 Resume > 0 shows as "Continue". The design's 90-second rule applies to regular films and episodes longer than 180 s; for short or unknown durations completion requires a confirmed EOF. A manual seek to the end never marks watched without playback/EOF confirmation. The next episode is set to position 0 only when the season/episode order is unambiguous. Auto-next is a separate setting. A missing file or mount never erases resume.
 
 Chapters and buffered ranges are shown only when data exists. Seek thumbnails come from a separate asynchronous, rate-limited, cancellable extractor and cache in the provider (for example ffmpeg); it never seeks the main mpv to get an image. The timeline and time stay usable until a thumbnail is ready. Skip intro is available only with real chapter or segment metadata; there is no own intro detector.

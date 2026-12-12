@@ -45,24 +45,34 @@ fn session(id: &str, state: &str, position_us: i64, linked: bool) -> Session {
     }
 }
 
+struct PlayerState {
+    revision: u64,
+    sessions: Vec<Session>,
+    fail_reads: bool,
+    backend: &'static str,
+}
+
 #[derive(Clone)]
 struct FakePlayer {
     generation: String,
-    sessions: Arc<StdMutex<(u64, Vec<Session>)>>,
+    state: Arc<StdMutex<PlayerState>>,
 }
 #[zbus::interface(name = "org.arinn.MediaProvider1")]
 impl FakePlayer {
     fn get_sessions(&self, _token: &str) -> production::Result<(SessionPage,)> {
-        let (revision, sessions) = self.sessions.lock().unwrap().clone();
+        let state = self.state.lock().unwrap();
+        if state.fail_reads {
+            return Err(ErrorCode::Unavailable.into());
+        }
         Ok((SessionPage {
             generation: self.generation.clone(),
-            revision,
-            sessions,
+            revision: state.revision,
+            sessions: state.sessions.clone(),
             next_token: String::new(),
         },))
     }
     fn backend_state(&self) -> String {
-        "available".into()
+        self.state.lock().unwrap().backend.into()
     }
     fn features(&self) -> Vec<String> {
         Vec::new()
@@ -148,9 +158,9 @@ impl FakeResume {
 struct Fixture {
     bus: Child,
     folder: PathBuf,
-    _core: Core,
+    core: Core,
     _providers: Vec<Connection>,
-    sessions: Arc<StdMutex<(u64, Vec<Session>)>>,
+    player: Arc<StdMutex<PlayerState>>,
     calls: Calls,
 }
 impl Drop for Fixture {
@@ -247,7 +257,12 @@ impl Fixture {
         );
         let (lg, pg) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
         let calls: Calls = Arc::default();
-        let sessions = Arc::new(StdMutex::new((1, initial)));
+        let player_state = Arc::new(StdMutex::new(PlayerState {
+            revision: 1,
+            sessions: initial,
+            fail_reads: false,
+            backend: "available",
+        }));
         library
             .object_server()
             .at(
@@ -275,7 +290,7 @@ impl Fixture {
                 production::PROVIDER_PATH,
                 FakePlayer {
                     generation: pg.clone(),
-                    sessions: sessions.clone(),
+                    state: player_state.clone(),
                 },
             )
             .await
@@ -312,17 +327,32 @@ impl Fixture {
         Self {
             bus,
             folder,
-            _core: core,
+            core,
             _providers: vec![library, player],
-            sessions,
+            player: player_state,
             calls,
         }
     }
     /// Replace the player's sessions; the 1 s watcher tick picks them up.
     fn set(&self, sessions: Vec<Session>) {
-        let mut guard = self.sessions.lock().unwrap();
-        guard.0 += 1;
-        guard.1 = sessions;
+        let mut player = self.player.lock().unwrap();
+        player.revision += 1;
+        player.sessions = sessions;
+        player.fail_reads = false;
+    }
+    async fn wait_player(&self, ready: impl Fn(&Provider) -> bool) {
+        for _ in 0..200 {
+            if ready(&self.core.state.lock().await.providers["player"]) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("media watcher did not observe the expected player state");
+    }
+    async fn fail_reads(&self) {
+        self.player.lock().unwrap().fail_reads = true;
+        self.wait_player(|p| !p.info.last_error.is_empty() && p.info.recovered_at == 0)
+            .await;
     }
     async fn wait_calls(&self, count: usize) -> Vec<(String, i64, i64, bool)> {
         for _ in 0..200 {
@@ -335,6 +365,63 @@ impl Fixture {
     }
 }
 const S: i64 = 1_000_000;
+
+#[tokio::test]
+async fn failed_reads_keep_the_snapshot_without_advancing_resume() {
+    let playing = session("s1", "playing", 5_307 * S, true);
+    let f = Fixture::new(vec![playing.clone()]).await;
+    let first = f.wait_calls(1).await;
+    assert_eq!(first.len(), 1);
+    f.fail_reads().await;
+    // Cover a full forwarding interval with the cached anchor near the credits.
+    tokio::time::sleep(PROGRESS_INTERVAL + Duration::from_secs(1)).await;
+    {
+        let state = f.core.state.lock().await;
+        let player = &state.providers["player"];
+        assert_eq!(player.info.revision, 1);
+        assert_eq!(player.sessions, vec![playing]);
+    }
+    assert_eq!(*f.calls.lock().unwrap(), first);
+
+    f.set(vec![session("s1", "paused", 5_308 * S, true)]);
+    let calls = f.wait_calls(2).await;
+    assert_eq!(calls[1], ("film-1".into(), 5_308 * S, 5_400 * S, false));
+}
+
+#[tokio::test]
+async fn an_unavailable_backend_defers_progress_until_the_same_revision_recovers() {
+    let f = Fixture::new(vec![session("s1", "paused", 60 * S, true)]).await;
+    let first = f.wait_calls(1).await;
+    assert_eq!(first.len(), 1);
+    {
+        let mut player = f.player.lock().unwrap();
+        player.backend = "unavailable";
+        player.revision += 1;
+        player.sessions = vec![session("s1", "paused", 120 * S, true)];
+    }
+    f.wait_player(|p| p.info.revision == 2 && p.info.backend_state == "unavailable")
+        .await;
+    // Wait for another complete probe of the unavailable backend before recovery.
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert_eq!(*f.calls.lock().unwrap(), first);
+    f.player.lock().unwrap().backend = "available";
+    let calls = f.wait_calls(2).await;
+    assert_eq!(calls[1], ("film-1".into(), 120 * S, 5_400 * S, false));
+}
+
+#[tokio::test]
+async fn an_empty_recovery_does_not_invent_a_stop_position() {
+    let f = Fixture::new(vec![session("s1", "playing", 60 * S, true)]).await;
+    assert_eq!(f.wait_calls(1).await.len(), 1);
+    f.fail_reads().await;
+    f.set(Vec::new());
+    f.wait_player(|p| p.info.revision == 2 && p.sessions.is_empty())
+        .await;
+    // A distinct subsequent sample proves the watcher finished the empty import.
+    f.set(vec![session("s2", "paused", 12 * S, true)]);
+    let calls = f.wait_calls(2).await;
+    assert_eq!(calls[1], ("film-1".into(), 12 * S, 5_400 * S, false));
+}
 
 #[tokio::test]
 async fn pause_seek_and_stop_are_forwarded_and_ended_is_never_claimed() {

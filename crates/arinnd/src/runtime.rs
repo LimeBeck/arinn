@@ -133,8 +133,6 @@ pub struct Core {
     rotation: Arc<Mutex<()>>,
     // One browser launch at a time: concurrent opens wait for it (ADR-0055).
     browser_launch: Arc<Mutex<()>>,
-    /// Last forwarded playback progress per media session (ADR-0061).
-    progress: Arc<Mutex<progress::Progress>>,
     /// Serializes settings writes to config.toml (ADR-0065).
     settings_lock: Arc<Mutex<()>>,
     /// Orders `Daemon1.Status` reads, so a later revision never carries an
@@ -215,7 +213,6 @@ impl Core {
             restart_store: Arc::default(),
             rotation: Arc::new(Mutex::new(())),
             browser_launch: Arc::new(Mutex::new(())),
-            progress: Arc::default(),
             settings_lock: Arc::default(),
             status_order: Arc::default(),
             texts: Arc::default(),

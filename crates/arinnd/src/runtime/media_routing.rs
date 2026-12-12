@@ -191,6 +191,8 @@ impl Core {
             return;
         };
         let mut known_revision = None;
+        // A new owner or generation cannot inherit the previous player's clock.
+        let mut progress = progress::Progress::default();
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -228,6 +230,7 @@ impl Core {
             let before = (observed(&p.info), p.features.clone());
             let mut signal = None;
             let mut window_changed = false;
+            let mut progress_sessions = None;
             match result {
                 Ok((revision, sessions, backend, features)) => {
                     let cache = p
@@ -269,6 +272,11 @@ impl Core {
                             if let Some(sessions) = sessions {
                                 p.sessions = sessions;
                             }
+                            // An accepted unchanged revision confirms the cached anchor.
+                            // A failed read also retains the cache, but confirms nothing.
+                            if backend != "unavailable" {
+                                progress_sessions = Some(p.sessions.clone());
+                            }
                             known_revision = Some(revision);
                             p.features = features;
                             p.info.revision = revision;
@@ -283,8 +291,6 @@ impl Core {
                 }
                 Err(error) => failed(&mut p.info, error),
             }
-            let sessions = (!p.sessions.is_empty() || p.info.runtime_state == "ready")
-                .then(|| p.sessions.clone());
             let announce = (observed(&p.info), p.features.clone()) != before;
             drop(state);
             if let Some(revision) = signal
@@ -310,10 +316,11 @@ impl Core {
             {
                 let _ = MediaWindowEndpoint::changed(&emitter, &generation).await;
             }
-            // Library-linked sessions report progress on every import and
-            // tick (ADR-0061).
-            if let Some(sessions) = sessions {
-                self.forward_progress(&id, &sessions).await;
+            if let Some(sessions) = progress_sessions {
+                self.forward_progress(&mut progress, &sessions).await;
+            } else {
+                // An empty recovery must not extrapolate a stop across the outage.
+                progress.clear();
             }
         }
     }

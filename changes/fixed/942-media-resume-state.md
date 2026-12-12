@@ -1,0 +1,1 @@
+- Fixed playback progress advancing in Continue while the player could not report its sessions. If the session disappears during an outage, the library keeps the last saved position.

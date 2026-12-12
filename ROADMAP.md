@@ -24,50 +24,75 @@ The single source of phase status ([ADR-0028](docs/adr/0028-documentation-govern
 | [5](#phase-5--product-mvp) | Downloads, full UI, persistence, packaging — MVP | In progress |
 | [6](#phase-6--rich-integrations-post-mvp) | Rich integrations after the MVP | Planned |
 
-## Current delivery snapshot — 2026-10-31
+## Current delivery snapshot — 2026-12-12
 
-[v0.2.0](https://github.com/LimeBeck/arinn/releases/tag/v0.2.0) is released.
-Phases 3–5 are **In progress**: implemented functionality does not imply complete
-operator acceptance. The gate rows below retain the limits of the recorded evidence.
-This refresh records existing work; it does not rerun tests or accept Proposed ADRs.
+Phases 3–5 remain **In progress**. This snapshot covers
+[master at `83425d6d`](https://github.com/LimeBeck/arinn/tree/83425d6d42873df7763ec89b5be6ff1cebc5666a)
+since the [v0.2.0 release](https://github.com/LimeBeck/arinn/releases/tag/v0.2.0).
+On 2026-11-07 the [owner's TV report](https://github.com/LimeBeck/arinn/issues/866#issuecomment-6704400452)
+confirmed playback, Downloads and normal Quick menu use. The owner also accepted
+the current TV design and navigation ([#756](https://github.com/LimeBeck/arinn/issues/756),
+G-5.1). The report covers that TV and gives no exact build or per-scenario traces.
 
 | Delivery | Implemented baseline | Remaining work |
 | --- | --- | --- |
-| Browser | Service shortcuts, tab catalogue and activation, Home/return integration | Complete real-desktop qualification on both MVP platforms |
-| Media | MPRIS controls, local library, mpv playback/OSD/resume | Playback/focus qualification; Continue deduplication ([#581](https://github.com/LimeBeck/arinn/issues/581), [#448](https://github.com/LimeBeck/arinn/issues/448)) |
-| Home New row | Recently discovered films/series, including a series promoted by a new episode; implemented in [#591](https://github.com/LimeBeck/arinn/pull/591), [task #587](https://github.com/LimeBeck/arinn/issues/587) | Full Home design/device acceptance remains under Phase 5 |
-| Product shell | Downloads, settings, keyboard, quick menu, dedicated session and desktop switching | Design reconciliation, remote/device acceptance, lock/suspend and performance qualification (Phase 5 gates) |
+| Browser | Service shortcuts, tab catalogue and activation, Home and return to a tab | Verify launch, tab switching and Home/Return on KDE/Wayland and XFCE/X11 (AC-03–AC-06) |
+| Media | MPRIS controls, library, mpv playback, OSD and resume. Playback input [#141](https://github.com/LimeBeck/arinn/issues/141) and Continue fixes [#581](https://github.com/LimeBeck/arinn/issues/581) and [#448](https://github.com/LimeBeck/arinn/issues/448) are closed | Exercise a real MPRIS player (AC-09) and repeat playback checks on XFCE/X11 (G-5.5) |
+| Home | The New row includes recently discovered films and series, including series with new episodes ([#587](https://github.com/LimeBeck/arinn/issues/587), [#591](https://github.com/LimeBeck/arinn/pull/591)) | Repeat navigation checks on XFCE/X11 (G-5.5) and resolve [silent interface sounds](https://github.com/LimeBeck/arinn/issues/727) |
+| Product shell | Downloads, settings, keyboards, Quick menu, dedicated session and desktop switching | Complete the remote, session and platform checks below (AC-18–AC-19, G-5.2–G-5.9) |
 
 ### Remaining MVP acceptance and stabilization
 
-- UI/design: the handoff alignment of Home, Open services and Settings
-  (#564–#566) and its follow-ups (#639, #640, #641) are merged; G-5.1 (design
-  review) and G-5.6–G-5.9 remain open.
-- Device/platform: [playback #141](https://github.com/LimeBeck/arinn/issues/141),
-  [power lifecycle #148](https://github.com/LimeBeck/arinn/issues/148),
-  [background capture/budget #149](https://github.com/LimeBeck/arinn/issues/149),
-  [XFCE/X11 qualification #186](https://github.com/LimeBeck/arinn/issues/186), and G-5.4 measurements.
-- Release stabilization includes [daemon polling/write load #605](https://github.com/LimeBeck/arinn/issues/605),
-  [library probe deadlock #600](https://github.com/LimeBeck/arinn/issues/600), and
-  [CI/release qualification #614](https://github.com/LimeBeck/arinn/issues/614).
-  These are open tasks, not newly passed gates. The broader documentation cleanup
-  remains tracked in [#615](https://github.com/LimeBeck/arinn/issues/615).
+- Verify remote-only typing, keyboard visuals and focus in external applications
+  (G-5.6, G-5.9). Exercise [Quick menu recovery after daemon loss](https://github.com/LimeBeck/arinn/issues/507)
+  and [login, desktop switching and return](https://github.com/LimeBeck/arinn/issues/438).
+- Complete [XFCE/X11 acceptance](https://github.com/LimeBeck/arinn/issues/186) and
+  [suspend, wake, lock and ambient checks](https://github.com/LimeBeck/arinn/issues/148).
+  Measure [background capture](https://github.com/LimeBeck/arinn/issues/149) and
+  performance on the target device (G-5.2, G-5.4).
+- Record clean package installation, startup and removal (G-5.3). Track
+  [open CI alerts](https://github.com/LimeBeck/arinn/issues?q=is%3Aissue%20is%3Aopen%20label%3Aci-red)
+  separately from package qualification and [documentation cleanup](https://github.com/LimeBeck/arinn/issues/615).
+
+### Stabilization on master
+
+| Closed task | Merged change |
+| --- | --- |
+| [Daemon load #605](https://github.com/LimeBeck/arinn/issues/605) | [#625](https://github.com/LimeBeck/arinn/pull/625) avoids rebuilding unchanged snapshots and writing unchanged counters |
+| [Library probe deadlock #600](https://github.com/LimeBeck/arinn/issues/600) | [#699](https://github.com/LimeBeck/arinn/pull/699) fixed pipe handling in the media probe |
+| [Unreported CI failures #614](https://github.com/LimeBeck/arinn/issues/614) | [#621](https://github.com/LimeBeck/arinn/pull/621) added alerts for failed master and nightly runs |
+
+The [state synchronization plan](docs/architecture/state-synchronization.md#migration-plan)
+now has a shared client in Downloads ([#929](https://github.com/LimeBeck/arinn/pull/929))
+and music state signals in the SDK ([#935](https://github.com/LimeBeck/arinn/pull/935),
+step 3a). New music features remain on hold through step 3c under ADR-0147.
+
+### Regression work proposed after the master review
+
+These are follow-up tests and fixes to evaluate. The existing acceptance criteria
+and phase statuses still apply.
+
+| Area | Regression to cover | Proposed next step |
+| --- | --- | --- |
+| Playback | A failed `GetSessions` read can advance resume progress to completion. Seeking into the credits while paused can mark a title watched. | Test both paths with a controlled clock and base completion on confirmed playback. |
+| Browser | A late tab snapshot can replace a newer one after reconnect. A second typed search can focus an old page on the same origin. | Reject stale replies across connections and within one connection. Confirm the intended reuse rule for typed requests separately from shortcuts. |
+| Music SDK | A stalled state read can block clearing or re-registering a handler. | Test replacement while a read is pending and keep handler callbacks outside the registry lock. |
+| Import | Remapping a source can leave a stale file reference. A missing subtitle can roll back a valid video. Two hard links can yield duplicate entries. | Test each case on a temporary filesystem. Revalidate the destination, isolate optional sidecar failures and check file identity. |
+| Library | Poster lookup repeatedly scans the same directory for each video. | Index artwork once per directory and count directory reads as the collection grows. |
+
+Three risks still need verification. Check the order of concurrent resume updates,
+measure download refresh latency during a long import and count synchronous
+configuration reads while typing.
 
 ## Parallel UI work alongside Phase 1
 
-**Scheduling decision:** approved by the project owner on 2026-09-28.
-**UI increment status:** In progress (updated 2026-10-31). Production models and
-screen bindings are implemented; this is no longer a fixture-only increment.
-See [Home and Applications](docs/architecture/ui-components.md#production-home-and-applications),
+On 2026-09-28 the owner approved starting presentation and local navigation
+alongside the Phase 1 core and API work. The table records that initial split.
+Production models and screen bindings are now in place. See
+[Home and Applications](docs/architecture/ui-components.md#production-home-and-applications),
 [Browser](docs/architecture/ui-browser.md#verification),
 [Library](docs/architecture/ui-library.md), and the Phase 5 keyboard, quick-menu
-and session rows. Full visual acceptance and target-device checks remain open;
-this update closes no Phase 5 gate.
-
-Phase 0 is complete, so presentation and local navigation work may start while
-Phase 1 core/API work continues. Full UI acceptance remains in Phase 5; phases
-describe delivery and acceptance milestones, not a requirement to delay all UI
-implementation until Phase 5.
+and session rows for the remaining device checks.
 
 | Workstream | Initial scope | Coordination boundary |
 | --- | --- | --- |
@@ -244,7 +269,7 @@ and accepts the full UI; early component work does not close its criteria.
 | AC-19 Suspend, wake, lock screen and ambient (carried over G-0.8) | Operator test |
 | G-5.1 UI matches the design handoff states and the 22 screenshots | Current TV interface accepted by the owner on 2026-11-07, explicitly requesting closure of the design review ([#756](https://github.com/LimeBeck/arinn/issues/756), [report](https://github.com/LimeBeck/arinn/issues/866#issuecomment-6704400452)). [Current public captures](docs/design/showcase/README.md) document implemented screens; independent bugs and the interface-sound failure #727 remain separate |
 | G-5.2 Activity background capture lifecycle and budget (carried over G-0.7) | Partial (updated 2026-10-31): KDE/X11 producer/runtime implementation merged (#490–#493); [#149](https://github.com/LimeBeck/arinn/issues/149) remains open for device measurements. Per-card capture is separate (#362) |
-| G-5.3 Arch/EndeavourOS package installs, starts and uninstalls cleanly | Partial (evidence indexed 2026-10-31): [package smoke](tests/package/smoke.py), [session checks](tests/package/session.py), [uninstall checks](tests/package/uninstall.py), wired in [package CI](.github/workflows/package.yml). Test coverage is not a new qualification run; release/CI evidence gap tracked by #614 remains open |
+| G-5.3 Arch/EndeavourOS package installs, starts and uninstalls cleanly | Partial (evidence indexed 2026-10-31): [package smoke](tests/package/smoke.py), [session checks](tests/package/session.py), [uninstall checks](tests/package/uninstall.py), wired in [package CI](.github/workflows/package.yml). The [CI alerting change](https://github.com/LimeBeck/arinn/pull/621) closed [#614](https://github.com/LimeBeck/arinn/issues/614). The 2026-12-12 review adds no new package qualification run. |
 | G-5.4 Performance budgets of spec §6.5 measured on the target device | [Measurement harness](docs/architecture/performance-harness.md) with offscreen/private-bus smoke checks; target-device measurement report remains pending |
 | G-5.5 Operator acceptance of AC-01–AC-19 repeated on an X11/EWMH desktop (XFCE) in addition to KDE Plasma 6/Wayland (P-09, [ADR-0080](docs/adr/0080-mvp-platforms.md)) | Operator test on each platform |
 | G-5.6 On-screen keyboard: every text field can be filled with the remote alone (spec §6.2, [ADR-0103](docs/adr/0103-on-screen-keyboard.md), [#418](https://github.com/LimeBeck/arinn/issues/418)) | Partial (UI and C++ tests, 2026-10-09 and 2026-10-21, [ui-keyboard.md](docs/architecture/ui-keyboard.md)): Site or search, both shortcut editor fields, string settings and, since 2026-10-21, the Settings path editors (KB-5 context row without subfolder suggestions, which wait for DR-27; [#426](https://github.com/LimeBeck/arinn/issues/426)) type with the panel. Open: the pixel comparison with `kb-*.png` at 1080p and 4K, and the operator test with the remote |

@@ -1,0 +1,1 @@
+- Updated the roadmap with the owner's TV results, completed stabilization fixes, remaining device checks and proposed regression tests from the master review.

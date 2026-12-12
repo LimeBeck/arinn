@@ -415,7 +415,35 @@ async fn an_empty_recovery_does_not_invent_a_stop_position() {
     assert_eq!(f.wait_calls(1).await.len(), 1);
     f.fail_reads().await;
     f.set(Vec::new());
-    f.wait_player(|p| p.info.revision == 2 && p.sessions.is_empty())
+    assert_empty_recovery(&f, 2).await;
+}
+
+#[tokio::test]
+async fn a_rejected_revision_also_breaks_progress_continuity() {
+    let f = Fixture::new(Vec::new()).await;
+    f.wait_player(|p| p.info.revision == 1).await;
+    f.set(vec![session("s1", "playing", 60 * S, true)]);
+    assert_eq!(f.wait_calls(1).await.len(), 1);
+    // A valid but obsolete snapshot passes the wire checks and fails cache import.
+    {
+        let mut player = f.player.lock().unwrap();
+        player.revision = 1;
+        player.sessions.clear();
+    }
+    f.wait_player(|p| p.info.last_error == ErrorCode::Conflict.to_string())
+        .await;
+    {
+        let state = f.core.state.lock().await;
+        let player = &state.providers["player"];
+        assert_eq!(player.info.revision, 2);
+        assert_eq!(player.sessions[0].id, "s1");
+    }
+    f.player.lock().unwrap().revision = 3;
+    assert_empty_recovery(&f, 3).await;
+}
+
+async fn assert_empty_recovery(f: &Fixture, revision: u64) {
+    f.wait_player(|p| p.info.revision == revision && p.sessions.is_empty())
         .await;
     // A distinct subsequent sample proves the watcher finished the empty import.
     f.set(vec![session("s2", "paused", 12 * S, true)]);

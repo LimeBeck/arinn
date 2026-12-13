@@ -67,7 +67,11 @@ impl BrowserHandler for Handler {
 }
 
 #[derive(Clone, Default)]
-struct Daemon(Arc<Mutex<Vec<String>>>);
+struct Daemon {
+    capabilities: Arc<Mutex<Vec<String>>>,
+    registering: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
 #[zbus::interface(name = "org.arinn.Daemon1")]
 impl Daemon {
     async fn register(
@@ -75,7 +79,9 @@ impl Daemon {
         request: Registration,
         #[zbus(header)] _h: Header<'_>,
     ) -> production::Result<(RegistrationReply,)> {
-        *self.0.lock().unwrap() = request.capabilities.clone();
+        *self.capabilities.lock().unwrap() = request.capabilities.clone();
+        self.registering.notify_one();
+        self.release.notified().await;
         Ok((RegistrationReply {
             epoch: uuid::Uuid::new_v4().to_string(),
             generation: uuid::Uuid::new_v4().to_string(),
@@ -158,6 +164,26 @@ async fn scenario() {
     let service = BrowserService::new(handler.clone(), vec![], vec![], "unavailable").unwrap();
     let mut registrations = service.registrations();
     let runner = tokio::spawn(runtime::run_browser_on(provider.clone(), service.clone()));
+    tokio::time::timeout(Duration::from_secs(5), daemon.registering.notified())
+        .await
+        .unwrap();
+    let proxy = BrowserProviderProxy::builder(&server)
+        .destination(provider.unique_name().unwrap().clone())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    // The backend can connect before the daemon assigns a generation.
+    service.replace(vec![], vec![], "available").await.unwrap();
+    assert_eq!(
+        error_name(proxy.navigate_url("", "https://example.org/").await),
+        "org.arinn.Error1.Conflict"
+    );
+    service
+        .replace(vec![], vec![], "unavailable")
+        .await
+        .unwrap();
+    daemon.release.notify_one();
     let context = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Some(context) = registrations.borrow_and_update().clone() {
@@ -168,15 +194,12 @@ async fn scenario() {
     })
     .await
     .unwrap();
-    assert_eq!(*daemon.0.lock().unwrap(), vec!["browser".to_string()]);
+    assert_eq!(
+        *daemon.capabilities.lock().unwrap(),
+        vec!["browser".to_string()]
+    );
     let generation = context.generation;
 
-    let proxy = BrowserProviderProxy::builder(&server)
-        .destination(provider.unique_name().unwrap().clone())
-        .unwrap()
-        .build()
-        .await
-        .unwrap();
     let mut changes = proxy.receive_provider_state_changed().await.unwrap();
     // No browser connected: an empty snapshot and Unavailable commands.
     let (page,) = proxy.get_tabs("").await.unwrap();

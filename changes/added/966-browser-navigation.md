@@ -1,1 +1,1 @@
-- Browser providers can handle explicit address and search navigation separately from opening a saved shortcut.
+- Browser providers can handle explicit address and search navigation separately from opening a saved shortcut. The SDK rejects browser commands until registration completes.

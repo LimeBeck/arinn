@@ -638,7 +638,7 @@ impl BrowserService {
     async fn ready(&self, generation: &str, header: &Header<'_>) -> production::Result<()> {
         self.authorized(header).await?;
         let data = self.data.lock().await;
-        if data.generation != generation {
+        if data.snapshots.is_none() || data.generation != generation {
             return Err(ErrorCode::Conflict.into());
         }
         if data.backend == "unavailable" {

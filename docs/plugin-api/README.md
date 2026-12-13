@@ -73,7 +73,8 @@ the shell through `org.arinn.Browser1` ([browser1.xml](browser1.xml)). Types are
   `NavigateUrl(generation, url)`, `ActivateTab(generation, id)` and
   `CloseTab(generation, id)`. A backend-state change alone
   publishes a new revision through `StateChanged(generation, revision)`.
-  Only the daemon may call provider methods.
+  Only the daemon may call provider methods. Browser commands require an
+  installed registration even if the backend connects before registration.
 - Both URL methods accept only validated HTTP(S) addresses. `OpenUrl` focuses
   an existing managed window with a matching active origin for a shortcut.
   `NavigateUrl` loads the complete resolved destination in that tab for an

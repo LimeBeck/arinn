@@ -73,7 +73,7 @@ public:
       bus.send(m.createReply(QString("available")));
     else if (m.member() == "GetTabs")
       bus.send(m.createReply(QVariant::fromValue(Snapshot{generation})));
-    else if (m.member() == "OpenUrl") {
+    else if (m.member() == "NavigateUrl") {
       if (m.arguments().at(0).toString() != generation) {
         bus.send(m.createErrorReply("org.arinn.Error.Conflict",
                                     "Stale fixture generation"));

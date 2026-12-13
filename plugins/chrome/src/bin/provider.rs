@@ -6,7 +6,7 @@
 use arinn_plugin_chrome::{
     BRIDGE_NAME, BRIDGE_PATH,
     association::{Association, SETTLE},
-    bridge::Bridge,
+    bridge::{Bridge, OpenIntent},
     opening::OpenWindows,
 };
 use arinn_plugin_sdk::{
@@ -64,7 +64,17 @@ impl BrowserHandler for Handler {
     ) -> Pin<Box<dyn Future<Output = Result<(), ErrorCode>> + Send + '_>> {
         Box::pin(async move {
             self.opening
-                .open(&self.connection, &self.bridge, &url)
+                .open(&self.connection, &self.bridge, &url, OpenIntent::Shortcut)
+                .await
+        })
+    }
+    fn navigate(
+        &self,
+        url: String,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ErrorCode>> + Send + '_>> {
+        Box::pin(async move {
+            self.opening
+                .open(&self.connection, &self.bridge, &url, OpenIntent::Navigate)
                 .await
         })
     }

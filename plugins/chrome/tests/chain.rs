@@ -5,7 +5,7 @@
 //! host's stdin/stdout) and the provider's bridge on a private bus.
 use arinn_plugin_chrome::{
     BRIDGE_NAME, BRIDGE_PATH, EXTENSION_ID,
-    bridge::{Bridge, HostProxy},
+    bridge::{Bridge, HostProxy, OpenIntent},
     framing,
     processes::Processes,
 };
@@ -224,7 +224,11 @@ async fn open_result_keeps_the_exact_connection_across_repeated_host_attach() {
     for vanished in [false, true] {
         let request = {
             let (bridge, provider) = (bridge.clone(), provider.clone());
-            tokio::spawn(async move { bridge.open(&provider, "https://service.example/").await })
+            tokio::spawn(async move {
+                bridge
+                    .open(&provider, "https://service.example/", OpenIntent::Shortcut)
+                    .await
+            })
         };
         started.notified().await;
         if vanished {
@@ -330,23 +334,30 @@ async fn shortcut_results_raise_the_selected_window_with_stale_browser_focus() {
 
     // Native Messaging result -> host -> provider -> PlatformWindows1. Focus
     // stays on B throughout; a newly created C has no guessed platform target.
-    for (id, created) in [
-        (1, false),
-        (2, false),
-        (1, false),
-        (3, true),
-        (1, false),
-        (2, false),
+    for (id, created, intent, expected) in [
+        (1, false, OpenIntent::Shortcut, "open"),
+        (2, false, OpenIntent::Shortcut, "open"),
+        (1, false, OpenIntent::Navigate, "navigate"),
+        (3, true, OpenIntent::Navigate, "navigate"),
+        (1, false, OpenIntent::Shortcut, "open"),
+        (2, false, OpenIntent::Navigate, "navigate"),
     ] {
         let request = {
             let (opening, provider, bridge) = (opening.clone(), provider.clone(), bridge.clone());
             tokio::spawn(async move {
                 opening
-                    .open(&provider, &bridge, "https://service.example/")
+                    .open(
+                        &provider,
+                        &bridge,
+                        "https://service.example/b?q=2#part",
+                        intent,
+                    )
                     .await
             })
         };
         let message = receive(&mut stdout).await;
+        assert_eq!(message["action"], expected);
+        assert_eq!(message["url"], "https://service.example/b?q=2#part");
         let serial = message["serial"].as_u64().unwrap();
         send(&mut stdin, &format!(r#"{{"type":"result","serial":{serial},"error":"","windowId":{id},"created":{created}}}"#)).await;
         assert_eq!(request.await.unwrap(), Ok(()));
@@ -365,7 +376,12 @@ async fn shortcut_results_raise_the_selected_window_with_stale_browser_focus() {
         let (opening, provider, bridge) = (opening.clone(), provider.clone(), bridge.clone());
         tokio::spawn(async move {
             opening
-                .open(&provider, &bridge, "https://service.example/")
+                .open(
+                    &provider,
+                    &bridge,
+                    "https://service.example/",
+                    OpenIntent::Shortcut,
+                )
                 .await
         })
     };
@@ -403,7 +419,12 @@ async fn shortcut_results_raise_the_selected_window_with_stale_browser_focus() {
             let (opening, provider, bridge) = (opening.clone(), provider.clone(), bridge.clone());
             tokio::spawn(async move {
                 opening
-                    .open(&provider, &bridge, "https://service.example/")
+                    .open(
+                        &provider,
+                        &bridge,
+                        "https://service.example/",
+                        OpenIntent::Navigate,
+                    )
                     .await
             })
         };
@@ -692,6 +713,7 @@ async fn host_links_the_extension_and_the_provider_bridge() {
     for (action, url) in [
         ("eval", ""),
         ("open", "file:///etc/passwd"),
+        ("navigate", "file:///synthetic"),
         ("close", "https://x.org/"),
     ] {
         assert_eq!(

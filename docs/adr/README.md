@@ -68,8 +68,8 @@ The rules are defined by [ADR-0028](0028-documentation-governance.md). In short:
 | [0047](0047-faster-package-builds.md) | Cached package builds and no release-mode check() on pull requests | Accepted | 0092, 0101 |
 | [0048](0048-browser-wire-contract.md) | Browser wire contract (Browser1 and BrowserProvider1) | Accepted | 0050, 0051, 0075, 0141 |
 | [0049](0049-ci-minutes.md) | Spend fewer CI minutes | Accepted | 0053, 0102, 0104 |
-| [0050](0050-window-per-browser-activity.md) | One fullscreen browser window per browser activity | Accepted | 0051 |
-| [0051](0051-address-and-search-entry.md) | Address and search entry for free browsing | Accepted | 0066, 0103 |
+| [0050](0050-window-per-browser-activity.md) | One fullscreen browser window per browser activity | Accepted | 0051, 0150 |
+| [0051](0051-address-and-search-entry.md) | Address and search entry for free browsing | Accepted | 0066, 0103, 0150 |
 | [0052](0052-browser-window-association.md) | Browser windows are linked to platform windows by focus agreement | Accepted | 0119 |
 | [0053](0053-release-and-label-workflows-on-the-runner.md) | Release and label workflows use the switchable runner | Accepted | — |
 | [0054](0054-media-and-library-wire-contract.md) | Media and library wire contract | Accepted | 0062, 0063, 0071, 0149 |
@@ -84,7 +84,7 @@ The rules are defined by [ADR-0028](0028-documentation-governance.md). In short:
 | [0063](0063-ended-session-state.md) | The `ended` session state | Accepted | — |
 | [0064](0064-provider-settings-in-config.md) | Provider settings in config.toml and their delivery | Accepted | — |
 | [0065](0065-provider-settings-contract.md) | Provider settings contract (ProviderSettings1, Settings1) | Accepted | 0071, 0129 |
-| [0066](0066-address-and-search-contract.md) | Address and search wire contract (Browse1) | Accepted | 0139 |
+| [0066](0066-address-and-search-contract.md) | Address and search wire contract (Browse1) | Accepted | 0139, 0150 |
 | [0067](0067-download-wire-contract.md) | Download wire contract | Accepted | — |
 | [0068](0068-agent-instruction-clarifications.md) | Agent task scope, verification and coordination | Proposed | — |
 | [0069](0069-explicit-home-presentation-requests.md) | Explicit Home presentation requests | Accepted | — |
@@ -163,5 +163,6 @@ The rules are defined by [ADR-0028](0028-documentation-governance.md). In short:
 | [0146](0146-restore-music-connections-from-locked-credential-storage.md) | Restore music connections from locked credential storage | Proposed | — |
 | [0147](0147-one-state-synchronization-model-on-every-boundary.md) | One state synchronization model on every boundary | Accepted | — |
 | [0149](0149-resume-position.md) | Separate a resume position from evidence of playback | Accepted | — |
+| [0150](0150-typed-browser-navigation.md) | Navigate explicit input in the matching browser window | Accepted | — |
 | [0151](0151-browser-navigation-command.md) | Distinguish navigation from shortcut activation on the provider wire | Accepted | — |
 <!-- register:end -->

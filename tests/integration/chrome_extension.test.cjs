@@ -20,7 +20,7 @@ function event() {
     return { addListener: f => listeners.push(f), fire: (...args) => listeners.forEach(f => f(...args)), listeners };
 }
 
-function load({ windows, connectFails = false } = {}) {
+function load({ windows, connectFails = false, authorization } = {}) {
     const timers = [];
     const posted = [];
     const calls = [];
@@ -82,7 +82,7 @@ function load({ windows, connectFails = false } = {}) {
         },
     };
     const context = {
-        chrome, console, String, Math, Map, Error, URL,
+        chrome, console, String, Math, Map, Error, URL, ArinnAuthorization: authorization,
         setTimeout: (f, ms) => { timers.push({ f, ms }); return timers.length; },
         clearTimeout: id => { if (timers[id - 1]) timers[id - 1].f = null; },
     };
@@ -223,9 +223,9 @@ test("commands run and report results by serial", async () => {
     assert.ok(!x.calls.some(c => c[0] === "tabs.create"), "open never adds a tab to a window");
 });
 
-async function open(x, url) {
+async function open(x, url, action = "open") {
     x.calls.length = 0;
-    x.ports[0].onMessage.fire({ type: "command", serial: 1, action: "open", tabId: 0, url });
+    x.ports[0].onMessage.fire({ type: "command", serial: 1, action, tabId: 0, url });
     for (let i = 0; i < 4; i++) await x.flush();
     return x.posted.filter(m => m.type === "result").at(-1).error;
 }
@@ -250,9 +250,61 @@ test("open of an already open origin focuses its window instead of creating one"
     const x = load({ windows: managed });
     await x.flush();
     assert.equal(await open(x, "https://video.example/other"), "");
+    assert.ok(!x.calls.some(c => c[0] === "tabs.update"));
     assert.ok(!x.calls.some(c => c[0] === "windows.create" || c[0] === "tabs.create"));
     assert.deepEqual(JSON.parse(JSON.stringify(x.calls.find(c => c[0] === "windows.update"))),
         ["windows.update", 3, { focused: true, state: "fullscreen" }]);
+});
+
+test("typed searches and paths navigate the same managed tab, preserving queries and fragments", async () => {
+    const x = load({ windows: managed });
+    await x.flush();
+    for (const path of ["search?q=alpha", "search?q=beta", "a", "b?v=1#part"]) {
+        const url = "https://video.example/" + path;
+        assert.equal(await open(x, url, "navigate"), "");
+        const calls = x.calls.filter(c => ["tabs.update", "windows.create", "windows.update"].includes(c[0]));
+        assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+            ["tabs.update", 10, { url, active: true }],
+            ["windows.update", 3, { focused: true, state: "fullscreen" }],
+        ]);
+        const result = x.posted.filter(m => m.type === "result").at(-1);
+        assert.equal(result.created, false);
+        assert.equal(result.windowId, 3);
+    }
+});
+
+test("typed input excludes authorization, ordinary, inactive and incognito tabs", async () => {
+    const authorization = {
+        ready: async () => true,
+        owns: window => window.id === 3,
+        ownsTab: tab => tab.id === 12,
+        redact: tab => tab,
+    };
+    const x = load({ windows: [...managed, { id: 5, type: "popup", tabs: [
+        { id: 12, active: true, url: "https://video.example/" },
+        { id: 13, active: false, url: "https://video.example/" },
+    ] }], authorization });
+    await x.flush();
+    for (const url of ["https://video.example/new", "https://mail.example/", "http://video.example/"]) {
+        assert.equal(await open(x, url, "navigate"), "");
+        assert.ok(x.calls.some(c => c[0] === "windows.create" && c[1].url === url));
+        assert.ok(!x.calls.some(c => c[0] === "tabs.update"));
+    }
+});
+
+test("invalid input, a moved tab or a failed navigation cannot focus the old page", async () => {
+    const x = load({ windows: managed });
+    await x.flush();
+    assert.equal(await open(x, "file:///synthetic", "navigate"), "InvalidArgument");
+    const url = "https://video.example/new";
+    const get = x.chrome.tabs.get;
+    x.chrome.tabs.get = async id => ({ ...await get(id), windowId: 9 });
+    assert.equal(await open(x, url, "navigate"), "Unavailable");
+    assert.ok(!x.calls.some(c => c[0] === "tabs.update" || c[0] === "windows.update"));
+    x.chrome.tabs.get = get;
+    x.chrome.tabs.update = async () => { throw new Error("No tab"); };
+    assert.equal(await open(x, url, "navigate"), "NotFound");
+    assert.ok(!x.calls.some(c => c[0] === "windows.create" || c[0] === "windows.update"));
 });
 
 test("open reports the selected window even while desktop focus stays on the last service", async () => {

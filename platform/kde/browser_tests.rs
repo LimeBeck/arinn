@@ -81,6 +81,16 @@ impl FakeBrowser {
         }
         Ok(())
     }
+    fn navigate_url(&self, generation: &str, url: &str) -> production::Result<()> {
+        if generation != self.generation {
+            return Err(ErrorCode::Conflict.into());
+        }
+        self.calls.lock().unwrap().push(format!("navigate {url}"));
+        if url.ends_with("/refused") {
+            return Err(ErrorCode::Unsupported.into());
+        }
+        Ok(())
+    }
     fn activate_tab(&self, _generation: &str, id: &str) -> production::Result<()> {
         self.calls.lock().unwrap().push(format!("activate {id}"));
         Ok(())
@@ -397,6 +407,52 @@ impl Fixture {
 
 fn browse_op() -> crate::operations::Operation {
     crate::operations::Operation::detached(Label::new("browse.open"))
+}
+
+#[tokio::test]
+async fn explicit_input_navigates_and_never_falls_back_to_shortcut_open() {
+    let f = Fixture::new().await;
+    f.core
+        .clone()
+        .with_search_engines(vec![crate::browse::Engine {
+            id: "fixture".into(),
+            title: "Fixture".into(),
+            template: "https://video.example/search?q={query}".into(),
+        }])
+        .export_browse()
+        .await
+        .unwrap();
+    let api = arinn_protocol::browse::BrowseApiProxy::builder(&f.client)
+        .destination(production::SERVICE)
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    for text in ["alpha", "beta", "https://video.example/watch?v=1#part"] {
+        let request = Uuid::new_v4().to_string();
+        let path = api.open(text, &request).await.unwrap();
+        assert_eq!(f.wait(path.clone()).await, Ok(()));
+        assert_eq!(api.open(text, &request).await.unwrap(), path);
+    }
+    f.core
+        .open_url("https://video.example/", &browse_op())
+        .await
+        .unwrap();
+    let path = api
+        .open("https://video.example/refused", &Uuid::new_v4().to_string())
+        .await
+        .unwrap();
+    assert!(f.wait(path).await.is_err());
+    assert_eq!(
+        *f.browser.calls.lock().unwrap(),
+        [
+            "navigate https://video.example/search?q=alpha",
+            "navigate https://video.example/search?q=beta",
+            "navigate https://video.example/watch?v=1#part",
+            "open https://video.example/",
+            "navigate https://video.example/refused",
+        ]
+    );
 }
 
 #[tokio::test]

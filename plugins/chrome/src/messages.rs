@@ -12,6 +12,7 @@ pub const ACTIONS: &[&str] = &[
     "activate",
     "close",
     "open",
+    "navigate",
     "openTemporary",
     "closeTemporary",
 ];

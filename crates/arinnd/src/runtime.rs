@@ -30,6 +30,14 @@ use zbus::{Connection, message::Header, object_server::SignalEmitter, zvariant::
 /// Opening a URL with the browser closed: launch, connection and open share
 /// the launch timeout of spec §9.5 (ADR-0055).
 const BROWSER_LAUNCH_DEADLINE: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy)]
+enum BrowserOpen<'a> {
+    Shortcut,
+    Navigate,
+    Temporary(&'a browser_auth::Launch),
+}
+
 /// How long the provider may take to stop a cancelled launch (ADR-0110).
 /// How long `Cancel` waits for the provider to stop a launch (ADR-0110).
 /// Short in tests, which check what happens after it.
@@ -1188,15 +1196,19 @@ impl Core {
         url: &str,
         op: &crate::operations::Operation,
     ) -> Result<(), ErrorCode> {
-        self.open_browser_url(url, op, None).await
+        self.open_browser_url(url, op, BrowserOpen::Shortcut).await
     }
     async fn open_browser_url(
         &self,
         url: &str,
         op: &crate::operations::Operation,
-        temporary: Option<&browser_auth::Launch>,
+        intent: BrowserOpen<'_>,
     ) -> Result<(), ErrorCode> {
         arinn_protocol::web::open_url(url)?;
+        let temporary = match intent {
+            BrowserOpen::Temporary(launch) => Some(launch),
+            BrowserOpen::Shortcut | BrowserOpen::Navigate => None,
+        };
         if temporary.is_some() && !url.starts_with("https://") {
             return Err(ErrorCode::InvalidArgument);
         }
@@ -1246,13 +1258,14 @@ impl Core {
             .map_err(|_| ErrorCode::Unavailable)?;
         op.phase("provider.call", "browser.open_url", async {
             tokio::time::timeout(Duration::from_secs(10), async {
-                if let Some(launch) = temporary {
-                    proxy.open_temporary_url(&generation, &launch.id, url).await
-                } else {
-                    proxy
-                        .open_url(&generation, url)
+                match intent {
+                    BrowserOpen::Temporary(launch) => proxy
+                        .open_temporary_url(&generation, &launch.id, url)
                         .await
-                        .map(|_| String::new())
+                        .map(|_| ()),
+                    BrowserOpen::Shortcut => proxy.open_url(&generation, url).await,
+                    // A shortcut could acknowledge a different page on the same origin.
+                    BrowserOpen::Navigate => proxy.navigate_url(&generation, url).await,
                 }
             })
             .await
@@ -1260,7 +1273,7 @@ impl Core {
             .map_err(normalize_error)
         })
         .await?;
-        // The provider knows which window OpenUrl selected and performs any
+        // The provider knows which window the command selected and performs any
         // required PlatformWindows1 activation (ADR-0119). A focused snapshot
         // may still name the previous service while Home owns desktop focus.
         let valid = self

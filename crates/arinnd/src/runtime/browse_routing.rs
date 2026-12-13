@@ -110,7 +110,9 @@ impl Core {
                 value.state = "running".into();
                 value.started_at = now();
             }
-            let result = core.open_url(&target.url, &operation).await;
+            let result = core
+                .open_browser_url(&target.url, &operation, BrowserOpen::Navigate)
+                .await;
             operation
                 .finish(&core.connection, &object, result.map(|_| Vec::new()))
                 .await;

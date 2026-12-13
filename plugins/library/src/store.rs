@@ -334,6 +334,7 @@ impl Store {
         let mut discovered = discover(settings, &self.mount_tables());
         attach_probes(self, settings, &mut discovered)?;
         self.commit_discovered(settings, discovered, &baseline)
+            .map(|_| ())
     }
 
     /// Resolve only a currently published local artwork id. Filesystem work is
@@ -796,7 +797,7 @@ impl Store {
         settings: &Settings,
         discovered: Vec<RootScan>,
         baseline: &ScanBaseline,
-    ) -> Result<(), ErrorCode> {
+    ) -> Result<Vec<(PathBuf, bool)>, ErrorCode> {
         self.conn
             .execute_batch("SAVEPOINT arinn_scan")
             .map_err(|_| ErrorCode::Internal)?;
@@ -818,7 +819,8 @@ impl Store {
                     self.mark_root_unavailable(id)?;
                 }
             }
-            for root in discovered {
+            let mut readable = Vec::with_capacity(discovered.len());
+            for mut root in discovered {
                 let id = self.root_id(&root.path)?;
                 if root.readable {
                     self.integrate_root(&id, &root.path, root.truncated, root.files, baseline)?;
@@ -837,10 +839,18 @@ impl Store {
                     }
                     result?;
                 } else {
-                    self.mark_root_unavailable(&id)?;
+                    // A committed import may have observed a remount after
+                    // discovery. Recheck only when we have that newer evidence.
+                    root.readable = self.load_root(&id)?.iter().any(|row| {
+                        row.kind != "series" && row.available && changed_during_scan(row, baseline)
+                    }) && root_available(&root.path, &self.mount_tables());
+                    if !root.readable {
+                        self.mark_root_unavailable(&id)?;
+                    }
                 }
+                readable.push((root.path, root.readable));
             }
-            Ok(())
+            Ok(readable)
         })();
         if result.is_ok() {
             self.conn
@@ -1639,13 +1649,8 @@ pub fn scan_shared(
             discovered[root_index].files[file_index].fresh_probe = result;
         }
     }
-    let readable = discovered
-        .iter()
-        .map(|root| (root.path.clone(), root.readable))
-        .collect();
     let mut guard = store.lock().map_err(|_| ErrorCode::Internal)?;
-    guard.commit_discovered(settings, discovered, &baseline)?;
-    Ok(readable)
+    guard.commit_discovered(settings, discovered, &baseline)
 }
 
 fn walk(
@@ -2627,6 +2632,25 @@ mod tests {
         assert_eq!(source.uri, candidate.file_uri);
         assert_eq!(source.start_position_us, 12_000_000);
         assert_eq!(store.snapshot().unwrap().1.len(), 1);
+
+        // The entire root can disappear during discovery and return before
+        // an import updates the same UUID under a new path.
+        let offline = dir.join("offline");
+        fs::rename(&root, &offline).unwrap();
+        let baseline = store.scan_baseline().unwrap();
+        let discovered = discover(&settings, &MountTables::default());
+        assert!(!discovered[0].readable);
+        fs::rename(&offline, &root).unwrap();
+        fs::rename(&moved, &original).unwrap();
+        candidate.file_uri = uri::to_file_uri(&original).unwrap();
+        assert_eq!(store.import(std::slice::from_ref(&candidate)).unwrap(), ids);
+        let states = store
+            .commit_discovered(&settings, discovered, &baseline)
+            .unwrap();
+        assert_eq!(states, [(root, true)]);
+        let source = store.launch(&ids[0]).unwrap();
+        assert_eq!(source.uri, candidate.file_uri);
+        assert_eq!(source.start_position_us, 12_000_000);
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -71,6 +71,12 @@ without a synthetic stop covering the outage. The
 [private-bus tests](../../crates/arinnd/src/runtime/progress_tests.rs) exercise
 failure and recovery as well as normal forwarding.
 
+The library commits progress, explicit restarts and rewatch resets in SQLite.
+Each writer then takes the same publication lock as scans and imports, reads
+the latest resume rows and holds the lock through SDK publication. A delayed
+writer therefore includes intervening commits for every title. The database
+mutex is released before waiting for publication or the SDK.
+
 Resume > 0 shows as "Continue". The design's 90-second rule applies to regular films and episodes longer than 180 s; for short or unknown durations completion requires a confirmed EOF. A manual seek to the end never marks watched without playback/EOF confirmation. The next episode is set to position 0 only when the season/episode order is unambiguous. Auto-next is a separate setting. A missing file or mount never erases resume.
 
 Chapters and buffered ranges are shown only when data exists. Seek thumbnails come from a separate asynchronous, rate-limited, cancellable extractor and cache in the provider (for example ffmpeg); it never seeks the main mpv to get an image. The timeline and time stay usable until a thumbnail is ready. Skip intro is available only with real chapter or segment metadata; there is no own intro detector.

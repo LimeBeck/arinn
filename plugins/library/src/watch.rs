@@ -225,6 +225,39 @@ impl Bridge {
         })
     }
 
+    // A writer can be descheduled after committing. Read under the same
+    // permit as scans and imports so a late writer cannot replay old data.
+    async fn publish_resumes(&self) -> Result<(), ErrorCode> {
+        let _permit = self.publication.lock().await;
+        let store = self.store.clone();
+        let resumes = tokio::task::spawn_blocking(move || {
+            store.lock().map_err(|_| ErrorCode::Internal)?.resumes()
+        })
+        .await
+        .map_err(|_| ErrorCode::Internal)??;
+        let service = self
+            .service
+            .lock()
+            .await
+            .clone()
+            .ok_or(ErrorCode::Unavailable)?;
+        service.replace_resumes(resumes).await
+    }
+
+    async fn update_resume(
+        &self,
+        update: impl FnOnce(&mut Store) -> Result<(), ErrorCode> + Send + 'static,
+    ) -> Result<(), ErrorCode> {
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut store = store.lock().map_err(|_| ErrorCode::Internal)?;
+            update(&mut store)
+        })
+        .await
+        .map_err(|_| ErrorCode::Internal)??;
+        self.publish_resumes().await
+    }
+
     async fn publish_current(&self) -> Result<LibraryService, ErrorCode> {
         let Publication {
             _permit,
@@ -373,25 +406,15 @@ impl LibraryHandler for Bridge {
         id: String,
     ) -> Pin<Box<dyn Future<Output = Result<PlaybackSource, ErrorCode>> + Send + '_>> {
         let store = self.store.clone();
-        let service = self.service.clone();
         Box::pin(async move {
-            let (source, resumes) = tokio::task::spawn_blocking(move || {
+            let (source, restarted) = tokio::task::spawn_blocking(move || {
                 let store = store.lock().map_err(|_| ErrorCode::Internal)?;
-                let (source, restarted) = store.launch_for_playback(&id)?;
-                // A rewatch cleared completion: publish the changed resume.
-                let resumes = if restarted {
-                    Some(store.resumes()?)
-                } else {
-                    None
-                };
-                Ok::<_, ErrorCode>((source, resumes))
+                store.launch_for_playback(&id)
             })
             .await
             .map_err(|_| ErrorCode::Internal)??;
-            if let Some(resumes) = resumes
-                && let Some(service) = service.lock().await.clone()
-            {
-                service.replace_resumes(resumes).await?;
+            if restarted {
+                self.publish_resumes().await?;
             }
             Ok(source)
         })
@@ -406,40 +429,18 @@ impl LibraryResumeHandler for Bridge {
         duration_us: i64,
         ended: bool,
     ) -> Pin<Box<dyn Future<Output = Result<(), ErrorCode>> + Send + '_>> {
-        let store = self.store.clone();
-        let service = self.service.clone();
-        Box::pin(async move {
-            let resumes = tokio::task::spawn_blocking(move || {
-                let mut store = store.lock().map_err(|_| ErrorCode::Internal)?;
-                store.set_progress(&id, position_us, duration_us, ended)?;
-                store.resumes()
-            })
-            .await
-            .map_err(|_| ErrorCode::Internal)??;
-            let service = service.lock().await.clone().ok_or(ErrorCode::Unavailable)?;
-            service.replace_resumes(resumes).await?;
-            Ok(())
-        })
+        Box::pin(
+            self.update_resume(move |store| {
+                store.set_progress(&id, position_us, duration_us, ended)
+            }),
+        )
     }
 
     fn restart(
         &self,
         id: String,
     ) -> Pin<Box<dyn Future<Output = Result<(), ErrorCode>> + Send + '_>> {
-        let store = self.store.clone();
-        let service = self.service.clone();
-        Box::pin(async move {
-            let resumes = tokio::task::spawn_blocking(move || {
-                let mut store = store.lock().map_err(|_| ErrorCode::Internal)?;
-                store.restart(&id)?;
-                store.resumes()
-            })
-            .await
-            .map_err(|_| ErrorCode::Internal)??;
-            let service = service.lock().await.clone().ok_or(ErrorCode::Unavailable)?;
-            service.replace_resumes(resumes).await?;
-            Ok(())
-        })
+        Box::pin(self.update_resume(move |store| store.restart(&id)))
     }
 }
 
@@ -638,9 +639,162 @@ fn add_tree(fd: i32, dir: &std::path::Path, left: &mut usize, seen: &mut HashSet
 }
 
 #[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod bus_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn resume_publication_follows_commit_order() {
+        if !bus_fixture::enter("watch::tests::resume_publication_follows_commit_order") {
+            return;
+        }
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            tokio::time::timeout(Duration::from_secs(20), concurrent_resumes())
+                .await
+                .expect("resume publication stalled");
+        });
+    }
+
+    async fn concurrent_resumes() {
+        use arinn_protocol::{library::LibraryResumeProxy, production};
+        use std::task::{Context, Waker};
+
+        let scratch = bus_fixture::scratch();
+        let database = scratch.join("library.sqlite3");
+        let root = scratch.join("root");
+        std::fs::create_dir(&root).unwrap();
+        for name in ["First.mkv", "Second.mkv"] {
+            std::fs::write(root.join(name), b"film").unwrap();
+        }
+        let settings = Settings {
+            roots: vec![root],
+            probe: false,
+            ..Settings::default()
+        };
+        let mut store = Store::open(&database).unwrap();
+        store.use_mount_tables(crate::MountTables::default());
+        store.scan(&settings).unwrap();
+        let (collections, items) = store.snapshot().unwrap();
+        let id = items[0].id.clone();
+        let other = items[1].id.clone();
+        let bridge = Bridge {
+            store: Arc::new(std::sync::Mutex::new(store)),
+            service: Arc::new(Mutex::new(None)),
+            publication: Arc::new(Mutex::new(())),
+            settings: Arc::new(std::sync::Mutex::new(settings)),
+            written: Arc::new(Vec::new()),
+        };
+        let service = LibraryService::with_extensions(
+            bridge.clone(),
+            collections,
+            items,
+            "available",
+            LibraryExtensions::default()
+                .resume(bridge.clone())
+                .roots()
+                .additions()
+                .hierarchy()
+                .descriptions(),
+        )
+        .unwrap();
+        *bridge.service.lock().await = Some(service.clone());
+        let bus = bus_fixture::Bus::start();
+        let server = bus.connection().await;
+        server
+            .object_server()
+            .at(production::PATH, bus_fixture::Daemon)
+            .await
+            .unwrap();
+        server.request_name(production::SERVICE).await.unwrap();
+        let provider = bus.connection().await;
+        let proxy = LibraryResumeProxy::builder(&server)
+            .destination(provider.unique_name().unwrap().clone())
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        let mut registrations = service.registrations();
+        let runner = tokio::spawn(run_library_on(provider, service));
+        registrations.wait_for(Option::is_some).await.unwrap();
+
+        // Start the blocking write, then withhold the writer's next poll until
+        // another operation has committed AND published its newer snapshot.
+        let mut late = bridge.set_progress(id.clone(), 10_000_000, -1, false);
+        {
+            let _held = bridge.store.lock().unwrap();
+            assert!(
+                late.as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending()
+            );
+        }
+        while bridge.store.lock().unwrap().resumes().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        bridge
+            .set_progress(other.clone(), 30_000_000, -1, false)
+            .await
+            .unwrap();
+        bridge.restart(id.clone()).await.unwrap();
+        bridge.scan_and_publish().await.unwrap();
+        let (before,) = proxy.get_resumes("").await.unwrap();
+        late.await.unwrap();
+        let (after,) = proxy.get_resumes("").await.unwrap();
+        assert_eq!(after, before);
+        assert_eq!(
+            after.resumes,
+            Store::open(&database).unwrap().resumes().unwrap()
+        );
+
+        // Rewatch also resets a completed item. Its delayed publication must
+        // preserve progress recorded since the new playback started.
+        bridge
+            .set_progress(id.clone(), 60_000_000, 60_000_000, true)
+            .await
+            .unwrap();
+        let mut rewatch = bridge.launch(id.clone());
+        {
+            let _held = bridge.store.lock().unwrap();
+            assert!(
+                rewatch
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending()
+            );
+        }
+        while bridge
+            .store
+            .lock()
+            .unwrap()
+            .resumes()
+            .unwrap()
+            .iter()
+            .any(|r| r.completed)
+        {
+            tokio::task::yield_now().await;
+        }
+        bridge
+            .set_progress(id.clone(), 5_000_000, 60_000_000, false)
+            .await
+            .unwrap();
+        assert_eq!(rewatch.await.unwrap().start_position_us, 0);
+        let (page,) = proxy.get_resumes("").await.unwrap();
+        let reopened = Store::open(&database).unwrap();
+        assert_eq!(page.resumes, reopened.resumes().unwrap());
+        assert_eq!(reopened.launch(&id).unwrap().start_position_us, 5_000_000);
+        assert_eq!(
+            reopened.launch(&other).unwrap().start_position_us,
+            30_000_000
+        );
+        runner.abort();
+        let _ = runner.await;
+        *bridge.service.lock().await = None;
+        std::fs::remove_dir_all(scratch).unwrap();
+    }
 
     #[tokio::test]
     async fn oversized_optional_hierarchy_keeps_catalogue_and_resume_publishable() {

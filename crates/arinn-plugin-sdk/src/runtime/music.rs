@@ -119,6 +119,9 @@ struct MusicData {
     /// Serialize reads only within one registration. Replacing this gate
     /// invalidates both queued reads and a result still in flight.
     reads: Arc<Mutex<()>>,
+    /// Includes successful reads along the same position line, even when
+    /// the public revision stays unchanged.
+    publications: u64,
     owner: String,
     generation: String,
     leases: HashMap<String, Lease>,
@@ -136,6 +139,7 @@ impl MusicData {
     /// anchor. Returns it with the published revision, and whether the
     /// revision changed.
     fn commit(&mut self, mut state: State) -> (State, bool) {
+        self.publications = self.publications.wrapping_add(1);
         let changed = !self.anchor.as_ref().is_some_and(|a| same_state(a, &state));
         if changed {
             self.revision += 1;
@@ -149,6 +153,7 @@ impl MusicData {
     }
     fn forget_state(&mut self) {
         self.reads = Arc::default();
+        self.publications = 0;
         self.revision = 0;
         self.anchor = None;
         self.latest = None;
@@ -172,6 +177,7 @@ impl MusicService {
             handler: Arc::new(handler),
             data: Arc::new(Mutex::new(MusicData {
                 reads: Arc::default(),
+                publications: 0,
                 owner: String::new(),
                 generation: String::new(),
                 leases: HashMap::new(),
@@ -195,41 +201,51 @@ impl MusicService {
         service
     }
     /// Read the handler's state and publish it (ADR-0147). A read that
-    /// fails publishes `fallback` when given. A changed state gets a new
+    /// fails can use a command's validated result unless superseded while
+    /// waiting for a turn. A changed state gets a new
     /// revision and, when `signal` is set, a `StateChanged`.
     async fn refresh(&self, fallback: Option<State>, signal: bool) -> Result<State, ErrorCode> {
-        let reads = {
+        let (reads, publications) = {
             let d = self.data.lock().await;
             if d.generation.is_empty() {
                 return Err(ErrorCode::Unavailable);
             }
-            d.reads.clone()
+            (d.reads.clone(), d.publications)
         };
         let deadline = tokio::time::Instant::now() + STATE_LIMIT;
-        let _read = tokio::time::timeout_at(deadline, reads.lock())
-            .await
-            .map_err(|_| ErrorCode::Unavailable)?;
-        if !Arc::ptr_eq(&reads, &self.data.lock().await.reads) {
-            return Err(ErrorCode::Unavailable);
-        }
+        let guard = tokio::time::timeout_at(deadline, reads.lock()).await;
         let read = tokio::time::timeout_at(deadline, async {
+            if guard.is_err() || !Arc::ptr_eq(&reads, &self.data.lock().await.reads) {
+                return Err(ErrorCode::Unavailable);
+            }
             let state = self.handler.state().await?;
             state.validate()?;
             Ok(state)
         })
         .await
         .unwrap_or(Err(ErrorCode::Unavailable));
+        let mut d = self.data.lock().await;
+        if !Arc::ptr_eq(&reads, &d.reads) {
+            return Err(ErrorCode::Unavailable);
+        }
         let mut state = match (read, fallback) {
-            (Ok(state), _) | (Err(_), Some(state)) => state,
+            (Ok(state), _) => state,
             (Err(error), None) => return Err(error),
+            (Err(_), Some(_)) if d.publications != publications => {
+                return d.latest.clone().ok_or(ErrorCode::Unavailable);
+            }
+            (Err(_), Some(state)) => {
+                // The mutation already committed. If we timed out waiting for
+                // the reader, invalidate its result before saving the receipt.
+                if guard.is_err() {
+                    d.reads = Arc::default();
+                }
+                state
+            }
         };
         if state.position_at_us == 0 {
             state.position_at_us = monotonic_us();
             state.position_rate = if state.playback == "playing" { 1000 } else { 0 };
-        }
-        let mut d = self.data.lock().await;
-        if !Arc::ptr_eq(&reads, &d.reads) {
-            return Err(ErrorCode::Unavailable);
         }
         let (state, changed) = d.commit(state);
         if changed && signal {
@@ -713,6 +729,61 @@ mod tests {
         assert_eq!(first.await.unwrap().unwrap().revision, 2);
         assert_eq!(queued.await.unwrap().revision, 3);
         assert_eq!(*service.updates.borrow(), ("g".to_owned(), 3));
+    }
+
+    #[tokio::test]
+    async fn a_failed_command_read_cannot_supersede_a_newer_publication() {
+        let handler = Stalled::default();
+        let service = MusicService::new(handler.clone());
+        service.install("g").await.unwrap();
+        handler.block.store(true, Ordering::Release);
+        let older = service.clone();
+        let first = tokio::spawn(async move { older.refresh(None, true).await });
+        tokio::time::timeout(Duration::from_secs(1), handler.entered.notified())
+            .await
+            .unwrap();
+        let paused = State {
+            playback: "paused".into(),
+            position_at_us: 500_000,
+            position_rate: 0,
+            ..playing(500_000, 500_000)
+        };
+        let mut receipt = std::pin::pin!(service.refresh(Some(paused), true));
+        tokio::select! {
+            biased;
+            _ = &mut receipt => panic!("command read overtook the first"),
+            _ = std::future::ready(()) => {}
+        }
+        handler.block.store(true, Ordering::Release);
+        handler.release.notify_one();
+        let resumed = first.await.unwrap().unwrap();
+        let changes = service.updates.subscribe();
+        assert!(receipt.await.unwrap() == resumed);
+        let d = service.data.lock().await;
+        assert!(d.latest.as_ref() == Some(&resumed));
+        assert!(d.anchor.as_ref() == Some(&resumed));
+        assert!(!changes.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_committed_command_keeps_its_receipt_when_admission_times_out() {
+        let service = MusicService::new(Catalogue);
+        service.install("g").await.unwrap();
+        let gate = service.data.lock().await.reads.clone();
+        let _held = gate.lock().await;
+        let receipt = service
+            .refresh(Some(playing(1_000_000, 1_000_000)), true)
+            .await
+            .unwrap();
+        assert_eq!(receipt.playback, "playing");
+        assert_eq!(receipt.revision, 2);
+        assert_eq!(*service.updates.borrow(), ("g".to_owned(), 2));
+        let d = service.data.lock().await;
+        assert!(d.latest.as_ref() == Some(&receipt));
+        assert!(
+            !Arc::ptr_eq(&gate, &d.reads),
+            "the displaced reader can still commit"
+        );
     }
 
     #[tokio::test]

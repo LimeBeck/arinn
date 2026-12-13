@@ -50,8 +50,10 @@ access.
 
 The SDK serializes state reads within each registration. Waiting for a read
 and polling the handler share the 3 s state deadline. A timed-out query
-returns `Unavailable`. A command can still use its validated result when
-the handler read times out. Clearing the registration detaches pending reads
+returns `Unavailable`. A committed command keeps a successful receipt on
+timeout. It uses the latest state published while waiting, or the validated
+command result if there was no intervening publication. A displaced reader
+cannot overwrite that result. Clearing the registration detaches pending reads
 before reset. Their results cannot change the replacement's position anchor,
 revision or signals.
 

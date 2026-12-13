@@ -370,7 +370,7 @@ FocusScope {
             Behavior on contentY { NumberAnimation { duration: Ui.Theme.focusDuration; easing.type: Easing.OutCubic } }
         Column {
             id: rowColumn
-            width: parent.width
+            width: rowArea.width - 2 * rowArea.pad
             spacing: 40
             Repeater {
                 id: rows
@@ -415,15 +415,25 @@ FocusScope {
                     objectName: "musicSourceRow"
                     width: parent.width
                     spacing: 16
-                    // The row's first pill that can take focus: a disabled one
-                    // (a turn-off in progress, or a choice that cannot be
-                    // stored now) is skipped, so focus never stays behind
-                    // the sheet (review of #851).
-                    function firstAction() {
-                        for (let i = 0; i < pills.count; ++i)
-                            if (pills.itemAt(i) && pills.itemAt(i).enabled)
-                                return pills.itemAt(i);
-                        return null;
+                    // Take the first enabled action on the next visible line.
+                    // Entering a source from below starts on its last line.
+                    function firstAction(step = 1, from = null) {
+                        let target = null;
+                        for (let i = 0; i < pills.count; ++i) {
+                            const pill = pills.itemAt(i);
+                            if (!pill || !pill.enabled || (from && (pill.y - from.y) * step <= 0))
+                                continue;
+                            if (!target || (pill.y - target.y) * step < 0)
+                                target = pill;
+                        }
+                        return target;
+                    }
+                    function moveVertical(from, step) {
+                        for (let i = index; i >= 0 && i < rows.count; i += step) {
+                            const row = rows.itemAt(i);
+                            if (row && Ui.Focus.take(row.firstAction(step, i === index ? from : null)))
+                                return;
+                        }
                     }
                     // The Off group's heading, over its first source (#842).
                     Ui.UiText {
@@ -499,12 +509,15 @@ FocusScope {
                                 ? sourceRow.modelData.prompt.verification_url || "" : ""
                         }
                     }
-                    Row {
+                    Flow {
+                        width: parent.width
                         spacing: 16
                         Repeater {
                             id: pills
                             model: sourceRow.actionList
                             Ui.ActionButton {
+                                id: action
+                                maximumWidth: parent.width
                                 pointerMode: root.pointerMode
                                 hoverFocusEnabled: root.hoverFocusEnabled && !root.disconnecting && !root.turningOff
                                 hoverMotionRevision: Ui.InputMode.pointerRevision
@@ -520,22 +533,8 @@ FocusScope {
                                     || (root.switchable && !root.stopping.length)
                                 KeyNavigation.left: index > 0 ? pills.itemAt(index - 1) : null
                                 KeyNavigation.right: index + 1 < pills.count ? pills.itemAt(index + 1) : null
-                                // Rows without an action are skipped both ways
-                                // (Codex review of #812).
-                                Keys.onUpPressed: event => {
-                                    for (let i = sourceRow.index - 1; i >= 0; --i)
-                                        if (rows.itemAt(i).firstAction()) {
-                                            Ui.Focus.take(rows.itemAt(i).firstAction());
-                                            return;
-                                        }
-                                }
-                                Keys.onDownPressed: event => {
-                                    for (let i = sourceRow.index + 1; i < rows.count; ++i)
-                                        if (rows.itemAt(i).firstAction()) {
-                                            Ui.Focus.take(rows.itemAt(i).firstAction());
-                                            return;
-                                        }
-                                }
+                                Keys.onUpPressed: sourceRow.moveVertical(action, -1)
+                                Keys.onDownPressed: sourceRow.moveVertical(action, 1)
                                 onActivated: root.act(sourceRow.modelData, modelData)
                                 onActiveFocusChanged: if (activeFocus)
                                     root.reveal(sourceRow)

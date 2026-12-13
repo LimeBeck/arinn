@@ -1557,6 +1557,62 @@ TestCase {
         keyClick(Qt.Key_Right);keyClick(Qt.Key_Return);compare(room.commands,["local:scan","account:disconnect"]);
         keyClick(Qt.Key_Escape);tryCompare(sheet,"visible",false);tryCompare(sources,"activeFocus",true);
     }
+    // #972: the three Russian actions overflow a single line in Sources.
+    function test_sources_wrap_actions_and_navigate_visible_lines() {
+        const room = createTemporaryObject(roomFactory, suite);
+        room.sources = [room.sources[1], {id: "other", name: "Fixture source",
+            status: "signin", actions: ["connect"]}];
+        const view = createTemporaryObject(roomViewFactory, suite, {
+            catalog: createTemporaryObject(catalogFactory, suite), room: room
+        });
+        view.forceActiveFocus();
+        const sources = findChild(view, "musicSources");
+        Ui.Focus.take(sources);
+        keyClick(Qt.Key_Return);
+        const sheet = findChild(view, "musicSourcesOverlay");
+        const area = findChild(sheet, "musicSourceRows");
+        const scan = findChild(sheet, "musicSourceAction-scan");
+        const disconnect = findChild(sheet, "musicSourceAction-disconnect");
+        const off = findChild(sheet, "musicSourceAction-off");
+        const next = findChild(sheet, "musicSourceAction-connect");
+        tryCompare(scan, "activeFocus", true);
+        scan.text = "Обновить";
+        disconnect.text = "Отключить";
+        off.text = "Выключить";
+        tryVerify(() => off.y >= scan.y + scan.height, 1000, "Turn off wraps below Refresh");
+        compare(disconnect.y, scan.y);
+        const visibleInSheet = button => {
+            const start = button.mapToItem(area, 0, 0);
+            const end = button.mapToItem(area, button.width, button.height);
+            return start.x >= 0 && start.y >= 0 && end.x <= area.width && end.y <= area.height;
+        };
+        for (const button of [scan, disconnect, off]) {
+            verify(visibleInSheet(button), button.text);
+            verify(!button.labelItem.truncated, button.text);
+        }
+        const move = (key, button) => {
+            keyClick(key);
+            tryCompare(button, "activeFocus", true);
+            tryVerify(() => visibleInSheet(button));
+        };
+        move(Qt.Key_Right, disconnect);
+        move(Qt.Key_Right, off);
+        move(Qt.Key_Left, disconnect);
+        move(Qt.Key_Down, off);
+        move(Qt.Key_Down, next);
+        move(Qt.Key_Up, off);
+        move(Qt.Key_Up, scan);
+        room.sourcesSwitchable = false;
+        move(Qt.Key_Down, next);
+        move(Qt.Key_Up, scan);
+        room.sourcesSwitchable = true;
+        move(Qt.Key_Down, off);
+        keyClick(Qt.Key_Return);
+        compare(room.commands, ["account:off"]);
+        tryCompare(findChild(sheet, "musicSourceAction-on"), "activeFocus", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(sources, "activeFocus", true);
+    }
     // #842: Turn off moves a source to the Off group, where Turn on brings
     // it back; turning off the source that plays asks first, with Cancel
     // focused, then stops its music.

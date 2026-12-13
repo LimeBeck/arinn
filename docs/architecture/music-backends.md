@@ -578,6 +578,11 @@ MH-5, MH-9, MH-10; the [music Hearth light brief](../design/briefs/music-hearth-
   - The focused *All* tile keeps a light label on its dark container plate.
   - The *All* grid's clip is larger than the grid by a focused card's growth,
     so a focused card on the first row and column stays whole.
+- **Sources actions (#972).** Each source's buttons wrap within the sheet,
+  leaving room for the focused button to grow. Left and Right follow action
+  order across line breaks. Up and Down land on the first enabled action
+  of the adjacent line, including across sources. Lines with no enabled
+  action are skipped.
 - **Placeholders (#843).** A card draws one glyph without artwork:
   `MusicArtwork.placeholder` is off where the card draws its own chip, and an
   unavailable card dims as one layer. A playing station without its own cover

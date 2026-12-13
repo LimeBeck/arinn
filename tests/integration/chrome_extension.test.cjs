@@ -142,6 +142,68 @@ test("tab events are debounced into one snapshot", async () => {
     assert.equal(x.posted.filter(m => m.type === "snapshot").length, 1);
 });
 
+function pendingSnapshots(x) {
+    const replies = [];
+    x.chrome.windows.getAll = () => new Promise(resolve => replies.push(resolve));
+    return replies;
+}
+
+test("an older window read cannot overwrite a newer empty snapshot", async () => {
+    const x = load();
+    await x.flush();
+    x.posted.length = 0;
+    const replies = pendingSnapshots(x);
+    x.chrome.tabs.onUpdated.fire();
+    await x.runTimers();
+    x.chrome.tabs.onRemoved.fire();
+    await x.runTimers();
+    assert.equal(replies.length, 2);
+    replies[1]([]);
+    await x.flush();
+    replies[0]([{ id: 1, tabs: [{ id: 7 }] }]);
+    await x.flush();
+    assert.deepEqual(x.posted.map(m => [m.type, m.windows.length, m.tabs.length]), [
+        ["snapshot", 0, 0],
+    ]);
+});
+
+test("events during a slow read still deliver both snapshots in order", async () => {
+    const x = load();
+    await x.flush();
+    x.posted.length = 0;
+    const replies = pendingSnapshots(x);
+    x.chrome.tabs.onUpdated.fire();
+    await x.runTimers();
+    x.chrome.tabs.onActivated.fire();
+    x.chrome.windows.onFocusChanged.fire();
+    await x.runTimers();
+    assert.equal(replies.length, 2);
+    replies[0]([{ id: 1, tabs: [{ id: 7 }] }]);
+    await x.flush();
+    replies[1]([{ id: 2, tabs: [{ id: 10 }] }]);
+    await x.flush();
+    assert.deepEqual(x.posted.map(m => m.tabs[0].id), [7, 10]);
+});
+
+test("a disconnected port's window read cannot populate its replacement", async () => {
+    const x = load();
+    await x.flush();
+    x.posted.length = 0;
+    const replies = pendingSnapshots(x);
+    x.chrome.tabs.onUpdated.fire();
+    await x.runTimers();
+    x.ports[0].onDisconnect.fire();
+    await x.runTimers();
+    assert.equal(x.ports.length, 2);
+    assert.equal(replies.length, 2);
+    replies[0]([{ id: 1, tabs: [{ id: 7 }] }]);
+    await x.flush();
+    assert.equal(x.posted.length, 0);
+    replies[1]([{ id: 2, tabs: [{ id: 10 }] }]);
+    await x.flush();
+    assert.deepEqual(x.posted.map(m => m.tabs[0].id), [10]);
+});
+
 test("commands run and report results by serial", async () => {
     const x = load();
     await x.flush();

@@ -24,6 +24,8 @@ let port = null;
 let attempt = 0;
 let reconnectTimer = null;
 let snapshotTimer = null;
+let nextRead = 0;
+let publishedRead = 0;
 
 function connect() {
     reconnectTimer = null;
@@ -40,6 +42,7 @@ function connect() {
         if (typeof ArinnAuthorization !== "undefined") ArinnAuthorization.disconnect(attached);
         // Reading lastError marks it handled; its text is not needed.
         void chrome.runtime.lastError;
+        if (attached !== port) return;
         port = null;
         clearTimeout(snapshotTimer);
         snapshotTimer = null;
@@ -69,9 +72,15 @@ function post(message) {
 
 async function sendSnapshot() {
     snapshotTimer = null;
-    if (!port) return;
+    const attached = port;
+    if (!attached) return;
     if (typeof ArinnAuthorization !== "undefined") await ArinnAuthorization.ready();
+    if (attached !== port) return;
+    const read = ++nextRead;
     const windows = await chrome.windows.getAll({ populate: true, windowTypes: ["normal", MANAGED] });
+    // Slow reads can finish out of order. A newer pending read must not
+    // starve updates while tab events keep arriving.
+    if (attached !== port || read <= publishedRead) return;
     const state = { type: "snapshot", windows: [], tabs: [] };
     for (const window of windows) {
         if (window.incognito || (typeof ArinnAuthorization !== "undefined" && ArinnAuthorization.owns(window))) continue;
@@ -90,7 +99,10 @@ async function sendSnapshot() {
         }
     }
     // A successful exchange resets the reconnect backoff.
-    if (post(state)) attempt = 0;
+    if (post(state)) {
+        publishedRead = read;
+        attempt = 0;
+    }
 }
 
 function scheduleSnapshot() {

@@ -28,6 +28,10 @@ A different mapped item keeps its own playback history. A missing predecessor
 becomes unavailable at import time. A scan records paths and availability
 before discovery so it cannot revert a remap committed during probing.
 
+An absent non-video output, such as a subtitle, can be skipped when its
+nearest existing ancestor is inside the available configured root. A missing
+video still makes the batch retryable.
+
 **Settings and root availability** ([#551](https://github.com/LimeBeck/arinn/issues/551), [ADR-0065](../adr/0065-provider-settings-contract.md), [ADR-0071](../adr/0071-settings-editor-contract.md)). The provider exports `ProviderSettings1`, so Settings › Media edits its values. The schema has three settings:
 
 - `roots`, *Library folders*: a `path` with `directory` and `multiple`, at most 64, default empty;

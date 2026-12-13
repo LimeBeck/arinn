@@ -1014,6 +1014,59 @@ fn a_ledger_keyed_on_the_output_id_alone_is_migrated() {
 }
 
 #[test]
+fn missing_sidecars_do_not_cancel_a_video_or_mask_a_missing_video() {
+    for reverse in [false, true] {
+        let scratch = Scratch::new();
+        let root = scratch.path().join("root");
+        fs::create_dir(&root).unwrap();
+        let mut store = open(&scratch);
+        store
+            .scan(&settings(&root, false, PathBuf::from("ffprobe")))
+            .unwrap();
+        let video = root.join("Video.mkv");
+        fs::write(&video, b"content").unwrap();
+        let candidate = |path: &Path, key: &str| ImportCandidate {
+            source: EntityRef {
+                provider_id: "downloads".into(),
+                capability: "download".into(),
+                local_id: "job".into(),
+            },
+            file_uri: file_uri(path),
+            completion_id: key.into(),
+        };
+        let extras = candidate(&root.join("Video.srt"), "subtitle");
+        let mut batch = [candidate(&video, "video"), extras.clone()];
+        if reverse {
+            batch.reverse();
+        }
+        let ids = store.import(&batch).unwrap();
+        assert_eq!(ids.len(), 1);
+        assert_eq!(store.launch(&ids[0]).unwrap().uri, file_uri(&video));
+        assert_eq!(store.import(&batch).unwrap(), ids);
+        assert!(store.import(&[extras]).unwrap().is_empty());
+        assert!(
+            store
+                .import(&[candidate(&root.join("subs/missing.srt"), "subs")])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(store.snapshot().unwrap().1.len(), 1);
+        let outside = scratch.path().join("outside.srt");
+        assert_eq!(
+            store.import(&[candidate(&outside, "outside")]),
+            Err(ErrorCode::InvalidArgument)
+        );
+        std::os::unix::fs::symlink(scratch.path(), root.join("escape")).unwrap();
+        assert_eq!(
+            store.import(&[candidate(&root.join("escape/missing.srt"), "escape")]),
+            Err(ErrorCode::InvalidArgument)
+        );
+        fs::remove_file(video).unwrap();
+        assert_eq!(store.import(&batch), Err(ErrorCode::Unavailable));
+    }
+}
+
+#[test]
 fn import_skips_non_media_outputs_of_a_completed_download() {
     let scratch = Scratch::new();
     let root = scratch.path().join("root");

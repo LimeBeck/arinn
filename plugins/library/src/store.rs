@@ -694,10 +694,9 @@ impl Store {
         let mut ids = Vec::with_capacity(candidates.len());
         for candidate in candidates {
             let path = uri::path_from_uri(&candidate.file_uri)?;
-            if !path.is_file() {
-                return Err(ErrorCode::Unavailable);
-            }
-            let root = self.available_root_for(&path)?;
+            let Some(root) = self.available_root_for(&path)? else {
+                continue;
+            };
             let root_id = self.root_id(&root)?;
             // A download can keep its output ID when the mapped path changes.
             // Only reuse a ledger hit if it still points at this playable row.
@@ -1128,7 +1127,7 @@ impl Store {
     /// outer root skips a nested configured root). An unavailable root never
     /// falls back to an outer one, so an import cannot catalogue a file a
     /// scan would not (review of #557).
-    fn available_root_for(&self, path: &Path) -> Result<PathBuf, ErrorCode> {
+    fn available_root_for(&self, path: &Path) -> Result<Option<PathBuf>, ErrorCode> {
         let root = self
             .configured_roots
             .iter()
@@ -1138,10 +1137,31 @@ impl Store {
         if !root_available(root, &self.mount_tables()) {
             return Err(ErrorCode::Unavailable);
         }
+        if !path.is_file() {
+            // A removed subtitle (possibly its entire subdirectory) must not
+            // poison the batch. Validate the nearest existing ancestor. Never
+            // skip a video, an unreadable entry, or a dangling symlink.
+            if !parse::is_video(path) && relative(root, path).is_some() {
+                let mut ancestor = path;
+                while ancestor != root
+                    && fs::symlink_metadata(ancestor)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                {
+                    ancestor = ancestor.parent().ok_or(ErrorCode::InvalidArgument)?;
+                }
+                if ancestor != path {
+                    if !contained(root, ancestor) {
+                        return Err(ErrorCode::InvalidArgument);
+                    }
+                    return Ok(None);
+                }
+            }
+            return Err(ErrorCode::Unavailable);
+        }
         if !contained(root, path) {
             return Err(ErrorCode::InvalidArgument);
         }
-        Ok(root.clone())
+        Ok(Some(root.clone()))
     }
 
     /// The item a completed download output was imported as. ADR-0067 keys

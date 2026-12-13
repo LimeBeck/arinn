@@ -736,6 +736,46 @@ fn watch_queue(f: &Fixture) -> tokio::task::JoinHandle<()> {
 }
 
 #[tokio::test]
+async fn initial_queue_restores_watch_targets_while_an_import_is_blocked() {
+    let mut f = Fixture::new(vec![job("job", true, 1), job("moved", true, 1)]).await;
+    f.sync().await;
+    let imported = f.row().await;
+    assert_eq!(imported.import_state, "imported");
+    assert!(!imported.library_refs.is_empty());
+    f.forget_runtime().await;
+    f.fake.jobs.lock().unwrap()[1].outputs[0].file_uri = "file:///synthetic/remapped.mkv".into();
+
+    // Simulate another worker still waiting for a library reply. The first
+    // visible queue determines whether the shell announces a new completion.
+    let blocked = f.core.download_import_lock.lock().await;
+    let watcher = watch_queue(&f);
+    let api = f.api().await;
+    let first = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok((page,)) = api.get_downloads("").await {
+                break page;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("checkpoint restore waited for an import");
+    let current = first.downloads.iter().find(|row| row.id == "job").unwrap();
+    assert_eq!(current.import_state, "imported");
+    assert_eq!(current.library_refs, imported.library_refs);
+    let moved = first
+        .downloads
+        .iter()
+        .find(|row| row.id == "moved")
+        .unwrap();
+    assert_eq!(moved.import_state, "pending");
+    assert!(moved.library_refs.is_empty());
+    watcher.abort();
+    let _ = watcher.await;
+    drop(blocked);
+}
+
+#[tokio::test]
 async fn slow_import_does_not_block_new_snapshots_or_commit_a_remapped_result() {
     let f = Fixture::new(vec![job("job", true, 1)]).await;
     let gate = Arc::new(ImportGate::default());

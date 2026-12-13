@@ -279,12 +279,23 @@ impl Core {
             if !self.download_current(&id, &owner, &generation).await {
                 return;
             }
-            let result = tokio::time::timeout(
-                Duration::from_secs(3),
-                read_jobs(&proxy, &generation, known_revision),
-            )
-            .await
-            .unwrap_or(Err(ErrorCode::Timeout));
+            let result = async {
+                let (revision, jobs, backend) = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    read_jobs(&proxy, &generation, known_revision),
+                )
+                .await
+                .unwrap_or(Err(ErrorCode::Timeout))?;
+                // The shell uses the first queue as its notification baseline.
+                // Restore it without waiting for a worker's library call.
+                let restored = if known_revision.is_none() {
+                    Some(self.load_download_imports(&id, None).await?)
+                } else {
+                    None
+                };
+                Ok((revision, jobs, backend, restored))
+            }
+            .await;
             let mut state = self.state.lock().await;
             let Some(p) = state.providers.get_mut(&id) else {
                 return;
@@ -297,7 +308,7 @@ impl Core {
             let d = downloads.entry(id.clone()).or_default();
             let mut ready = false;
             match result {
-                Ok((revision, jobs, backend)) => {
+                Ok((revision, jobs, backend, restored)) => {
                     let cache = d
                         .source
                         .get_or_insert_with(|| JobSnapshots::new(&generation).unwrap());
@@ -311,6 +322,9 @@ impl Core {
                                 || d.next_import.is_none_or(|next| Instant::now() >= next);
                             if let Some(jobs) = jobs {
                                 d.jobs = jobs;
+                            }
+                            if let Some(records) = restored {
+                                d.imports = records;
                             }
                             known_revision = Some(revision);
                             p.info.backend_state = backend;
@@ -328,7 +342,7 @@ impl Core {
             drop(downloads);
             drop(state);
             if ready {
-                // Make the queue visible before any checkpoint or library call.
+                // Publish before scheduling any new imports.
                 self.publish_downloads(&id, &owner, &generation).await;
                 // A queued wakeup will read the latest jobs, including this update.
                 let _ = refresh_imports.try_send(());
@@ -484,6 +498,23 @@ impl Core {
             }))
     }
 
+    async fn load_download_imports(
+        &self,
+        id: &str,
+        retained: Option<Vec<String>>,
+    ) -> Result<BTreeMap<String, DownloadImport>, ErrorCode> {
+        let (directory, provider) = (self.paths.state.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let mut store = Store::open(&directory)?;
+            if let Some(retained) = retained {
+                store.prune_download_imports(&provider, &retained)?;
+            }
+            store.download_imports(&provider)
+        })
+        .await
+        .map_err(|_| ErrorCode::Internal)?
+    }
+
     async fn refresh_download_imports(
         &self,
         id: &str,
@@ -512,21 +543,9 @@ impl Core {
                 d.source_revision,
             )
         };
-        let (directory, provider, retained) = (
-            self.paths.state.clone(),
-            id.to_owned(),
-            jobs.iter().map(|j| j.id.clone()).collect::<Vec<_>>(),
-        );
-        let prune = backend == "available";
-        let mut records = tokio::task::spawn_blocking(move || {
-            let mut store = Store::open(&directory)?;
-            if prune {
-                store.prune_download_imports(&provider, &retained)?;
-            }
-            store.download_imports(&provider)
-        })
-        .await
-        .map_err(|_| ErrorCode::Internal)??;
+        let retained =
+            (backend == "available").then(|| jobs.iter().map(|j| j.id.clone()).collect());
+        let mut records = self.load_download_imports(id, retained).await?;
         {
             let mut state = self.state.lock().await;
             let p = state

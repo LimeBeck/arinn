@@ -246,10 +246,14 @@ The shell distinguishes `none` (not completed), `pending` (waiting for import),
 Unsupported reply), and `unavailable` (no mapped outputs). Pending attempts are
 throttled to at most one pass per five seconds per download provider. Checkpoints
 are pruned only against a complete snapshot with backend `available`, never an
-unavailable or degraded snapshot. Each watcher publishes the current queue
-before requesting import work. One worker per registration processes the
+unavailable or degraded snapshot. Before publishing the first queue, each
+watcher reads saved checkpoints without waiting for the import lock. Only
+matching completed jobs regain their Watch targets, so a restart does not
+announce old imports again. A failed read retries before publication.
+Each watcher publishes the queue before requesting import work.
+One worker per registration processes the
 latest queue with at most one pending request. The import lock still serializes
-checkpoints across generations. SQLite work runs on blocking workers.
+checkpoint writes across generations. SQLite work runs on blocking workers.
 Before sending a batch or committing its result, the daemon checks that a
 newer queue still contains the completed job with the same output mapping.
 Replies from a replaced library cannot make a pending import terminal.

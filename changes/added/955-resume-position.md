@@ -1,0 +1,1 @@
+- Library plugins can opt into `LibraryResumePosition1` to save a seek position without marking an item watched.

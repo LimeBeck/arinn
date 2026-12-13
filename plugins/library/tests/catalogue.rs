@@ -275,6 +275,173 @@ fn season_only_folders_form_one_series() {
 }
 
 #[test]
+fn hard_links_keep_one_resume_when_either_name_disappears() {
+    for remove_original in [true, false] {
+        let scratch = Scratch::new();
+        let root = scratch.path().join("root");
+        fs::create_dir(&root).unwrap();
+        let original = root.join("Film.mkv");
+        let alias = root.join("Alias.mkv");
+        fs::write(&original, b"film").unwrap();
+        fs::hard_link(&original, &alias).unwrap();
+        let scan = settings(&root, false, PathBuf::from("ffprobe"));
+        let mut store = open(&scratch);
+        store.scan(&scan).unwrap();
+        let items = store.snapshot().unwrap().1;
+        assert_eq!(items.len(), 1);
+        let id = &items[0].id;
+        store.set_progress(id, 18_000_000, -1, false).unwrap();
+        store.scan(&scan).unwrap();
+        assert_eq!(store.snapshot().unwrap().1.len(), 1);
+        drop(store);
+        let (removed, kept) = if remove_original {
+            (&original, &alias)
+        } else {
+            (&alias, &original)
+        };
+        fs::remove_file(removed).unwrap();
+        let mut store = open(&scratch);
+        store.scan(&scan).unwrap();
+        assert_eq!(store.snapshot().unwrap().1.len(), 1);
+        assert_eq!(store.resumes().unwrap().len(), 1);
+        let launch = store.launch(id).unwrap();
+        assert_eq!(launch.uri, file_uri(kept));
+        assert_eq!(launch.start_position_us, 18_000_000);
+    }
+}
+
+#[test]
+fn hard_links_converging_on_two_known_paths_keep_the_matching_item() {
+    check_converged_links(LinkUpdate::Rescan);
+}
+
+#[test]
+fn importing_the_surviving_hard_link_keeps_the_matching_item() {
+    check_converged_links(LinkUpdate::ImportAfterRemoval);
+}
+
+#[test]
+fn importing_a_hard_link_does_not_restore_the_displaced_item() {
+    check_converged_links(LinkUpdate::ImportBothPresent);
+}
+
+#[test]
+fn remapping_an_import_to_a_hard_link_preserves_history() {
+    check_converged_links(LinkUpdate::Remap);
+}
+
+#[test]
+fn hard_links_keep_the_matching_history_after_mount_recovery() {
+    check_converged_links(LinkUpdate::Remount);
+}
+
+enum LinkUpdate {
+    Rescan,
+    ImportAfterRemoval,
+    ImportBothPresent,
+    Remap,
+    Remount,
+}
+
+fn check_converged_links(update: LinkUpdate) {
+    let scratch = Scratch::new();
+    let root = scratch.path().join("root");
+    let other = scratch.path().join("other");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&other).unwrap();
+    let film = root.join("Original.mkv");
+    let alias = root.join("Alias.mkv");
+    fs::write(&film, b"film").unwrap();
+    fs::copy(&film, &alias).unwrap();
+    let timestamp = fs::metadata(&film).unwrap().modified().unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&alias)
+        .unwrap()
+        .set_modified(timestamp)
+        .unwrap();
+    fs::hard_link(&film, other.join("Separate.mkv")).unwrap();
+    let mut scan = settings(&root, false, PathBuf::from("ffprobe"));
+    scan.roots.push(other);
+    let mut store = open(&scratch);
+    store.scan(&scan).unwrap();
+    let items = store.snapshot().unwrap().1;
+    assert_eq!(items.len(), 3);
+    let id = &items.iter().find(|row| row.title == "Original").unwrap().id;
+    let replaced = &items.iter().find(|row| row.title == "Alias").unwrap().id;
+    store.set_progress(replaced, 7_000_000, -1, false).unwrap();
+    store.set_progress(id, 18_000_000, -1, false).unwrap();
+    fs::remove_file(&alias).unwrap();
+    fs::hard_link(&film, &alias).unwrap();
+    for _ in 0..2 {
+        store.scan(&scan).unwrap();
+        let items = store.snapshot().unwrap().1;
+        assert_eq!(items.iter().filter(|row| row.available).count(), 2);
+        assert!(
+            items
+                .iter()
+                .any(|row| row.available && row.title == "Separate")
+        );
+        assert_eq!(store.launch(id).unwrap().start_position_us, 18_000_000);
+    }
+    let candidate = |path: &Path| ImportCandidate {
+        source: EntityRef {
+            provider_id: "downloads".into(),
+            capability: "download".into(),
+            local_id: "links".into(),
+        },
+        file_uri: file_uri(path),
+        completion_id: "output".into(),
+    };
+    if matches!(update, LinkUpdate::Remap) {
+        assert_eq!(
+            store.import(&[candidate(&film)]).unwrap(),
+            std::slice::from_ref(id)
+        );
+    }
+    if matches!(update, LinkUpdate::Remount) {
+        let away = scratch.path().join("away");
+        fs::rename(&root, &away).unwrap();
+        store.scan(&scan).unwrap();
+        fs::rename(&away, &root).unwrap();
+        store.scan(&scan).unwrap();
+        assert_eq!(store.launch(id).unwrap().start_position_us, 18_000_000);
+    }
+    if !matches!(update, LinkUpdate::ImportBothPresent) {
+        fs::remove_file(&film).unwrap();
+    }
+    if !matches!(update, LinkUpdate::Rescan | LinkUpdate::Remount) {
+        let candidate = candidate(&alias);
+        for _ in 0..2 {
+            let ids = store.import(std::slice::from_ref(&candidate)).unwrap();
+            assert_eq!(ids, std::slice::from_ref(id));
+            assert!(store.launch(replaced).is_err());
+        }
+    }
+    if matches!(update, LinkUpdate::ImportBothPresent) {
+        fs::remove_file(&film).unwrap();
+    }
+    drop(store);
+    let mut store = open(&scratch);
+    for _ in 0..2 {
+        store.scan(&scan).unwrap();
+        let continued = store.launch(id).unwrap();
+        assert_eq!(continued.uri, file_uri(&alias));
+        assert_eq!(continued.start_position_us, 18_000_000);
+        assert!(store.launch(replaced).is_err());
+        let resumes = store.resumes().unwrap();
+        assert_eq!(
+            resumes
+                .iter()
+                .find(|r| &r.content_id == replaced)
+                .unwrap()
+                .position_us,
+            7_000_000
+        );
+    }
+}
+
+#[test]
 fn in_root_symlink_is_one_catalogue_item() {
     let scratch = Scratch::new();
     let root = scratch.path().join("root");
@@ -619,6 +786,37 @@ fn changed_rules_reclassify_without_losing_identity_or_progress() {
 }
 
 #[test]
+fn paused_seek_survives_reopen_until_playback_in_the_credits() {
+    const S: i64 = 1_000_000;
+    let scratch = Scratch::new();
+    let root = scratch.path().join("root");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("Feature.mkv"), b"film").unwrap();
+    let mut store = open(&scratch);
+    store
+        .scan(&settings(&root, false, PathBuf::from("ffprobe")))
+        .unwrap();
+    let id = store.snapshot().unwrap().1[0].id.clone();
+    for second in [205, 215, 215, 299, 215] {
+        store.set_position(&id, second * S, 300 * S).unwrap();
+        assert!(!store.resumes().unwrap()[0].completed);
+    }
+    drop(store);
+    let mut store = open(&scratch);
+    let row = &store.resumes().unwrap()[0];
+    assert_eq!(row.position_us, 215 * S);
+    assert!(!row.completed);
+    assert_eq!(
+        store.launch_for_playback(&id).unwrap().0.start_position_us,
+        215 * S
+    );
+    store.set_progress(&id, 220 * S, 300 * S, false).unwrap();
+    assert!(store.resumes().unwrap()[0].completed);
+    store.set_position(&id, 205 * S, 300 * S).unwrap();
+    assert!(store.resumes().unwrap()[0].completed);
+}
+
+#[test]
 fn resume_rules_and_launch_position() {
     let scratch = Scratch::new();
     let root = scratch.path().join("root");
@@ -776,6 +974,118 @@ fn import_is_idempotent_per_completion_id() {
 }
 
 #[test]
+fn remapped_completion_tracks_a_rename_then_a_different_target() {
+    let scratch = Scratch::new();
+    let root = scratch.path().join("root");
+    fs::create_dir(&root).unwrap();
+    let settings = settings(&root, false, PathBuf::from("ffprobe"));
+    let mut store = open(&scratch);
+    store.scan(&settings).unwrap();
+    let original = root.join("Original.mkv");
+    let moved = root.join("Moved.mkv");
+    let replacement = root.join("Other.mkv");
+    let candidate = |path: &Path| ImportCandidate {
+        source: EntityRef {
+            provider_id: "downloads".into(),
+            capability: "download".into(),
+            local_id: "job-remap".into(),
+        },
+        file_uri: file_uri(path),
+        completion_id: "output".into(),
+    };
+    fs::write(&original, b"original").unwrap();
+    let first = store.import(&[candidate(&original)]).unwrap();
+    store
+        .set_progress(&first[0], 12_000_000, -1, false)
+        .unwrap();
+    let added = store.additions().unwrap();
+    fs::rename(&original, &moved).unwrap();
+    assert_eq!(store.import(&[candidate(&moved)]).unwrap(), first);
+    let source = store.launch(&first[0]).unwrap();
+    assert_eq!(source.uri, file_uri(&moved));
+    assert_eq!(source.start_position_us, 12_000_000);
+    assert_eq!(store.additions().unwrap(), added);
+    assert_eq!(store.snapshot().unwrap().1.len(), 1);
+    drop(store);
+
+    let mut store = open(&scratch);
+    store.scan(&settings).unwrap();
+    assert_eq!(store.import(&[candidate(&moved)]).unwrap(), first);
+    assert_eq!(
+        store.launch(&first[0]).unwrap().start_position_us,
+        12_000_000
+    );
+    fs::write(&replacement, b"unrelated").unwrap();
+    fs::remove_file(&moved).unwrap();
+    // The next scan might still be discovering files when the remap arrives.
+    let changed = store.import(&[candidate(&replacement)]).unwrap();
+    assert_ne!(first, changed);
+    let source = store.launch(&changed[0]).unwrap();
+    assert_eq!(source.uri, file_uri(&replacement));
+    assert_eq!(source.start_position_us, 0);
+    assert_eq!(store.import(&[candidate(&replacement)]).unwrap(), changed);
+    assert_eq!(
+        store
+            .snapshot()
+            .unwrap()
+            .1
+            .iter()
+            .filter(|i| i.available)
+            .count(),
+        1
+    );
+    drop(store);
+
+    let mut store = open(&scratch);
+    store.scan(&settings).unwrap();
+    assert_eq!(store.import(&[candidate(&replacement)]).unwrap(), changed);
+    assert_eq!(
+        store.launch(&changed[0]).unwrap().uri,
+        file_uri(&replacement)
+    );
+}
+
+#[test]
+fn remapped_completion_never_bypasses_root_or_file_checks() {
+    let scratch = Scratch::new();
+    let root = scratch.path().join("root");
+    fs::create_dir(&root).unwrap();
+    let mut store = open(&scratch);
+    let settings = settings(&root, false, PathBuf::from("ffprobe"));
+    store.scan(&settings).unwrap();
+    let video = root.join("Video.mkv");
+    fs::write(&video, b"video").unwrap();
+    let mut candidate = ImportCandidate {
+        source: EntityRef {
+            provider_id: "downloads".into(),
+            capability: "download".into(),
+            local_id: "job".into(),
+        },
+        file_uri: file_uri(&video),
+        completion_id: "output".into(),
+    };
+    let first = store.import(std::slice::from_ref(&candidate)).unwrap();
+    let offline = scratch.path().join("offline");
+    fs::rename(&root, &offline).unwrap();
+    store.scan(&settings).unwrap();
+    assert_eq!(
+        store.import(std::slice::from_ref(&candidate)),
+        Err(ErrorCode::Unavailable)
+    );
+    fs::rename(&offline, &root).unwrap();
+    assert_eq!(
+        store.import(std::slice::from_ref(&candidate)).unwrap(),
+        first
+    );
+    assert_eq!(store.launch(&first[0]).unwrap().uri, file_uri(&video));
+    let outside = scratch.path().join("Outside.mkv");
+    fs::write(&outside, b"outside").unwrap();
+    candidate.file_uri = file_uri(&outside);
+    assert_eq!(store.import(&[candidate]), Err(ErrorCode::InvalidArgument));
+    assert_eq!(store.launch(&first[0]).unwrap().uri, file_uri(&video));
+}
+
+#[test]
 fn imports_with_the_same_output_id_from_other_jobs_stay_distinct() {
     // Transmission output ids are "{index}-{path hash}", so two torrents
     // with the same relative path share one; the ledger keys on the
@@ -868,6 +1178,59 @@ fn a_ledger_keyed_on_the_output_id_alone_is_migrated() {
         )
         .unwrap();
     assert_eq!(legacy, 0);
+}
+
+#[test]
+fn missing_sidecars_do_not_cancel_a_video_or_mask_a_missing_video() {
+    for reverse in [false, true] {
+        let scratch = Scratch::new();
+        let root = scratch.path().join("root");
+        fs::create_dir(&root).unwrap();
+        let mut store = open(&scratch);
+        store
+            .scan(&settings(&root, false, PathBuf::from("ffprobe")))
+            .unwrap();
+        let video = root.join("Video.mkv");
+        fs::write(&video, b"content").unwrap();
+        let candidate = |path: &Path, key: &str| ImportCandidate {
+            source: EntityRef {
+                provider_id: "downloads".into(),
+                capability: "download".into(),
+                local_id: "job".into(),
+            },
+            file_uri: file_uri(path),
+            completion_id: key.into(),
+        };
+        let extras = candidate(&root.join("Video.srt"), "subtitle");
+        let mut batch = [candidate(&video, "video"), extras.clone()];
+        if reverse {
+            batch.reverse();
+        }
+        let ids = store.import(&batch).unwrap();
+        assert_eq!(ids.len(), 1);
+        assert_eq!(store.launch(&ids[0]).unwrap().uri, file_uri(&video));
+        assert_eq!(store.import(&batch).unwrap(), ids);
+        assert!(store.import(&[extras]).unwrap().is_empty());
+        assert!(
+            store
+                .import(&[candidate(&root.join("subs/missing.srt"), "subs")])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(store.snapshot().unwrap().1.len(), 1);
+        let outside = scratch.path().join("outside.srt");
+        assert_eq!(
+            store.import(&[candidate(&outside, "outside")]),
+            Err(ErrorCode::InvalidArgument)
+        );
+        std::os::unix::fs::symlink(scratch.path(), root.join("escape")).unwrap();
+        assert_eq!(
+            store.import(&[candidate(&root.join("escape/missing.srt"), "escape")]),
+            Err(ErrorCode::InvalidArgument)
+        );
+        fs::remove_file(video).unwrap();
+        assert_eq!(store.import(&batch), Err(ErrorCode::Unavailable));
+    }
 }
 
 #[test]

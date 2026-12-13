@@ -12,8 +12,8 @@ use arinn_plugin_sdk::snapshots::{HierarchySnapshots, LibrarySnapshots, ResumeSn
 use arinn_protocol::{
     library::{
         self, Additions, Collection, Description, FEATURE_ADDITIONS, FEATURE_DESCRIPTIONS,
-        FEATURE_HIERARCHY, FEATURE_IMPORT, FEATURE_RESUME, FEATURE_ROOTS, Folder, FolderMember,
-        HierarchyPage, Item, LibraryAdditionsProxy, LibraryDescriptionsProxy,
+        FEATURE_HIERARCHY, FEATURE_IMPORT, FEATURE_RESUME, FEATURE_RESUME_POSITION, FEATURE_ROOTS,
+        Folder, FolderMember, HierarchyPage, Item, LibraryAdditionsProxy, LibraryDescriptionsProxy,
         LibraryHierarchyProxy, LibraryPage, LibraryProviderProxy, LibraryResumeProxy,
         LibraryRootsProxy, Resume, ResumePage, Roots,
     },
@@ -25,6 +25,7 @@ const KNOWN_FEATURES: &[&str] = &[
     FEATURE_HIERARCHY,
     FEATURE_ADDITIONS,
     FEATURE_RESUME,
+    FEATURE_RESUME_POSITION,
     FEATURE_IMPORT,
     FEATURE_ROOTS,
     arinn_protocol::assets::FEATURE_ASSETS,

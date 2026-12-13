@@ -9,7 +9,8 @@ use arinn_protocol::{
     assets::AssetProviderProxy,
     library::{
         ImportCandidate, LibraryAdditionsProxy, LibraryHierarchyProxy, LibraryImportProxy,
-        LibraryProviderProxy, LibraryResumeProxy, LibraryRootsProxy, RootState,
+        LibraryProviderProxy, LibraryResumePositionProxy, LibraryResumeProxy, LibraryRootsProxy,
+        RootState,
     },
     production::{self, EntityRef},
     settings::ProviderSettingsProxy,
@@ -112,6 +113,7 @@ async fn scenario() {
         proxy.features().await.unwrap(),
         vec![
             "LibraryResume1".to_string(),
+            "LibraryResumePosition1".into(),
             "LibraryImport1".into(),
             "AssetProvider1".into(),
             "LibraryDescriptions1".into(),
@@ -207,6 +209,28 @@ async fn scenario() {
         .build()
         .await
         .unwrap();
+    let positions = LibraryResumePositionProxy::builder(&server)
+        .destination(destination.clone())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    for second in [205, 215, 215] {
+        positions
+            .set_position(&page.generation, &id, second * 1_000_000, 300_000_000)
+            .await
+            .unwrap();
+    }
+    let (resumes,) = resume.get_resumes("").await.unwrap();
+    let row = resumes
+        .resumes
+        .iter()
+        .find(|row| row.content_id == id)
+        .unwrap();
+    assert!(!row.completed);
+    assert_eq!(row.position_us, 215_000_000);
+    let (continued,) = proxy.launch(&page.generation, &id).await.unwrap();
+    assert_eq!(continued.start_position_us, 215_000_000);
     resume
         .set_progress(&page.generation, &id, 5_000_000, -1, false)
         .await

@@ -194,7 +194,13 @@ impl FakeDownload {
     ) -> zbus::Result<()>;
 }
 #[derive(Default)]
+struct ImportGate {
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+#[derive(Default)]
 struct Ledger {
+    gate: Option<Arc<ImportGate>>,
     entries: BTreeMap<(String, String, String), String>,
     calls: usize,
     batch_sizes: Vec<usize>,
@@ -208,12 +214,17 @@ struct FakeImport {
 }
 #[zbus::interface(name = "org.arinn.LibraryImport1")]
 impl FakeImport {
-    fn import_completed(
+    async fn import_completed(
         &self,
         _generation: &str,
         candidates: Vec<ImportCandidate>,
     ) -> production::Result<Vec<String>> {
         library::validate_imports(&candidates)?;
+        let gate = self.ledger.lock().unwrap().gate.take();
+        if let Some(gate) = gate {
+            gate.started.notify_one();
+            gate.release.notified().await;
+        }
         let mut ledger = self.ledger.lock().unwrap();
         ledger.calls += 1;
         ledger.batch_sizes.push(candidates.len());
@@ -490,13 +501,7 @@ impl Fixture {
         }
         panic!("operation did not finish");
     }
-    async fn forget_runtime(&mut self) {
-        // A new Core and generation restore only the persisted checkpoint.
-        let core = Core::new(
-            &self.core.connection,
-            self.core.paths.clone(),
-            self.folder.clone(),
-        );
+    async fn replace_download_provider(&mut self) {
         self.generation = Uuid::new_v4().to_string();
         self.fake.generation = self.generation.clone();
         self.provider
@@ -509,6 +514,15 @@ impl Fixture {
             .at(production::PROVIDER_PATH, self.fake.clone())
             .await
             .unwrap();
+    }
+    async fn forget_runtime(&mut self) {
+        // A new Core and generation restore only the persisted checkpoint.
+        let core = Core::new(
+            &self.core.connection,
+            self.core.paths.clone(),
+            self.folder.clone(),
+        );
+        self.replace_download_provider().await;
         let mut providers = std::mem::take(&mut self.core.state.lock().await.providers);
         for p in providers.values_mut() {
             p.info.generation = self.generation.clone();
@@ -711,6 +725,204 @@ async fn commands_check_generation_actions_and_request_identity_without_retry() 
         "org.arinn.Error1.Unsupported"
     );
 }
+fn watch_queue(f: &Fixture) -> tokio::task::JoinHandle<()> {
+    let core = f.core.clone();
+    let owner = f.owner();
+    let generation = f.generation.clone();
+    tokio::spawn(async move {
+        core.watch_provider("downloads".into(), owner, generation)
+            .await
+    })
+}
+
+#[tokio::test]
+async fn initial_queue_restores_watch_targets_while_an_import_is_blocked() {
+    let mut f = Fixture::new(vec![job("job", true, 1), job("moved", true, 1)]).await;
+    f.sync().await;
+    let imported = f.row().await;
+    assert_eq!(imported.import_state, "imported");
+    assert!(!imported.library_refs.is_empty());
+    f.forget_runtime().await;
+    f.fake.jobs.lock().unwrap()[1].outputs[0].file_uri = "file:///synthetic/remapped.mkv".into();
+
+    // Simulate another worker still waiting for a library reply. The first
+    // visible queue determines whether the shell announces a new completion.
+    let blocked = f.core.download_import_lock.lock().await;
+    let watcher = watch_queue(&f);
+    let api = f.api().await;
+    let first = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok((page,)) = api.get_downloads("").await {
+                break page;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("checkpoint restore waited for an import");
+    let current = first.downloads.iter().find(|row| row.id == "job").unwrap();
+    assert_eq!(current.import_state, "imported");
+    assert_eq!(current.library_refs, imported.library_refs);
+    let moved = first
+        .downloads
+        .iter()
+        .find(|row| row.id == "moved")
+        .unwrap();
+    assert_eq!(moved.import_state, "pending");
+    assert!(moved.library_refs.is_empty());
+    watcher.abort();
+    let _ = watcher.await;
+    drop(blocked);
+}
+
+#[tokio::test]
+async fn slow_import_does_not_block_new_snapshots_or_commit_a_remapped_result() {
+    let f = Fixture::new(vec![job("job", true, 1)]).await;
+    let gate = Arc::new(ImportGate::default());
+    f.ledger.lock().unwrap().gate = Some(gate.clone());
+    let watcher = watch_queue(&f);
+    tokio::time::timeout(Duration::from_secs(5), gate.started.notified())
+        .await
+        .unwrap();
+    let api = f.api().await;
+    let (first,) = api.get_downloads("").await.unwrap();
+    assert_eq!(first.downloads[0].import_state, "pending");
+
+    {
+        let mut jobs = f.fake.jobs.lock().unwrap();
+        jobs[0].outputs[0].file_uri = "file:///synthetic/remapped.mkv".into();
+        jobs.push(job("second", false, 0));
+    }
+    *f.fake.revision.lock().unwrap() = 2;
+    let emitter = SignalEmitter::new(&f.provider, production::PROVIDER_PATH).unwrap();
+    let start = Instant::now();
+    FakeDownload::state_changed(&emitter, &f.generation, 2)
+        .await
+        .unwrap();
+    let page = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let (page,) = api.get_downloads("").await.unwrap();
+            if page.downloads.len() == 2 {
+                break page;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the visible queue waited for the blocked import");
+    eprintln!(
+        "queue updated during blocked import in {:?}",
+        start.elapsed()
+    );
+    assert!(page.revision > first.revision);
+    assert_eq!(page.downloads[0].import_state, "pending");
+    assert!(f.ledger.lock().unwrap().gate.is_none());
+    gate.release.notify_one();
+    {
+        let _serial =
+            tokio::time::timeout(Duration::from_secs(5), f.core.download_import_lock.lock())
+                .await
+                .unwrap();
+        let records = Store::open(&f.core.paths.state)
+            .unwrap()
+            .download_imports("downloads")
+            .unwrap();
+        assert_eq!(records["job"].state, "pending");
+        assert!(records["job"].refs.is_empty());
+    }
+    assert_eq!(f.row().await.import_state, "pending");
+    assert_eq!(f.ledger.lock().unwrap().calls, 1);
+    watcher.abort();
+    let _ = watcher.await;
+    f.sync().await;
+    assert_eq!(f.row().await.import_state, "imported");
+    assert_eq!(f.ledger.lock().unwrap().entries.len(), 1);
+}
+
+async fn replace_library_during_import(f: &Fixture) {
+    let gate = Arc::new(ImportGate::default());
+    f.ledger.lock().unwrap().gate = Some(gate.clone());
+    let replace = async {
+        tokio::time::timeout(Duration::from_secs(5), gate.started.notified())
+            .await
+            .unwrap();
+        let mut state = f.core.state.lock().await;
+        state.providers.get_mut("library").unwrap().info.generation = rid();
+        gate.release.notify_one();
+    };
+    tokio::join!(f.sync(), replace);
+}
+
+#[tokio::test]
+async fn a_replaced_library_cannot_receive_the_next_batch() {
+    let f = Fixture::new(vec![job("job", true, 40)]).await;
+    replace_library_during_import(&f).await;
+    assert_eq!(f.ledger.lock().unwrap().batch_sizes, [32]);
+    assert_eq!(f.row().await.import_state, "pending");
+    f.sync().await;
+    assert_eq!(f.row().await.import_state, "imported");
+    let ledger = f.ledger.lock().unwrap();
+    assert_eq!(ledger.batch_sizes, [32, 32, 8]);
+    assert_eq!(ledger.entries.len(), 40);
+}
+
+#[tokio::test]
+async fn unsupported_from_a_replaced_library_is_retryable() {
+    let f = Fixture::new(vec![job("job", true, 1)]).await;
+    f.ledger.lock().unwrap().unsupported = true;
+    replace_library_during_import(&f).await;
+    assert_eq!(f.row().await.import_state, "pending");
+    f.ledger.lock().unwrap().unsupported = false;
+    f.sync().await;
+    assert_eq!(f.row().await.import_state, "imported");
+    assert_eq!(f.ledger.lock().unwrap().entries.len(), 1);
+}
+
+#[tokio::test]
+async fn slow_import_does_not_block_a_replacement_download_generation() {
+    let mut f = Fixture::new(vec![job("job", true, 1)]).await;
+    let gate = Arc::new(ImportGate::default());
+    f.ledger.lock().unwrap().gate = Some(gate.clone());
+    let old = watch_queue(&f);
+    tokio::time::timeout(Duration::from_secs(5), gate.started.notified())
+        .await
+        .unwrap();
+    *f.fake.jobs.lock().unwrap() = vec![job("replacement", false, 0)];
+    f.replace_download_provider().await;
+    {
+        let mut state = f.core.state.lock().await;
+        let p = state.providers.get_mut("downloads").unwrap();
+        p.info.generation = f.generation.clone();
+        p.info.revision = 0;
+        f.core.downloads.lock().await.remove("downloads");
+    }
+    let new = watch_queue(&f);
+    let api = f.api().await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok((page,)) = api.get_downloads("").await {
+                assert_eq!(page.generation, f.generation);
+                assert_eq!(page.downloads[0].id, "replacement");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("new generation waited for an old import");
+    gate.release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), old)
+        .await
+        .unwrap()
+        .unwrap();
+    let (page,) = api.get_downloads("").await.unwrap();
+    assert_eq!(page.downloads.len(), 1);
+    assert_eq!(page.downloads[0].id, "replacement");
+    assert!(page.downloads[0].library_refs.is_empty());
+    new.abort();
+    let _ = new.await;
+}
+
 #[tokio::test]
 async fn real_watch_path_exports_snapshot_and_matches_downloads_xml() {
     let f = Fixture::new(vec![job("job", false, 0)]).await;

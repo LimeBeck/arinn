@@ -1,0 +1,1 @@
+- A delayed browser update can no longer restore closed tabs after a newer snapshot or a reconnect.

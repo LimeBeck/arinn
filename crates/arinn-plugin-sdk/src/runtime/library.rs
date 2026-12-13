@@ -9,9 +9,9 @@ use crate::snapshots::{HierarchySnapshots, LibrarySnapshots, ResumeSnapshots};
 use arinn_protocol::{
     library::{
         self, Addition, Additions, Collection, Description, FEATURE_ADDITIONS,
-        FEATURE_DESCRIPTIONS, FEATURE_HIERARCHY, FEATURE_IMPORT, FEATURE_RESUME, FEATURE_ROOTS,
-        Folder, FolderMember, HierarchyPage, ImportCandidate, Item, LibraryPage, Resume,
-        ResumePage, RootState, Roots,
+        FEATURE_DESCRIPTIONS, FEATURE_HIERARCHY, FEATURE_IMPORT, FEATURE_RESUME,
+        FEATURE_RESUME_POSITION, FEATURE_ROOTS, Folder, FolderMember, HierarchyPage,
+        ImportCandidate, Item, LibraryPage, Resume, ResumePage, RootState, Roots,
     },
     media::{self, PlaybackSource},
     production::{self, PROVIDER_PATH},
@@ -49,6 +49,16 @@ pub trait LibraryResumeHandler: Send + Sync + 'static {
         id: String,
     ) -> Pin<Box<dyn Future<Output = Result<(), ErrorCode>> + Send + '_>>;
 }
+/// Save a resume position without treating the sample as playback or changing
+/// completion. Publish the result through the normal resume snapshot.
+pub trait LibraryResumePositionHandler: LibraryResumeHandler {
+    fn set_position(
+        &self,
+        id: String,
+        position_us: i64,
+        duration_us: i64,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ErrorCode>> + Send + '_>>;
+}
 pub trait LibraryImportHandler: Send + Sync + 'static {
     fn import(
         &self,
@@ -60,6 +70,7 @@ pub trait LibraryImportHandler: Send + Sync + 'static {
 pub struct LibraryExtensions {
     assets: Option<Arc<dyn super::assets::AssetHandler>>,
     resume: Option<Arc<dyn LibraryResumeHandler>>,
+    resume_position: Option<Arc<dyn LibraryResumePositionHandler>>,
     import: Option<Arc<dyn LibraryImportHandler>>,
     roots: bool,
     additions: bool,
@@ -91,6 +102,14 @@ impl LibraryExtensions {
     }
     pub fn resume(mut self, handler: impl LibraryResumeHandler) -> Self {
         self.resume = Some(Arc::new(handler));
+        self.resume_position = None;
+        self
+    }
+    /// Serve both resume interfaces with one handler and one store (ADR-0149).
+    pub fn resume_with_position(mut self, handler: impl LibraryResumePositionHandler) -> Self {
+        let handler = Arc::new(handler);
+        self.resume = Some(handler.clone());
+        self.resume_position = Some(handler);
         self
     }
     pub fn import(mut self, handler: impl LibraryImportHandler) -> Self {
@@ -426,6 +445,9 @@ impl LibraryService {
         if self.extensions.resume.is_some() {
             names.push(FEATURE_RESUME.into());
         }
+        if self.extensions.resume_position.is_some() {
+            names.push(FEATURE_RESUME_POSITION.into());
+        }
         if self.extensions.import.is_some() {
             names.push(FEATURE_IMPORT.into());
         }
@@ -467,6 +489,21 @@ impl LibraryService {
         if data.backend == "unavailable" {
             return Err(ErrorCode::Unavailable.into());
         }
+        Ok(())
+    }
+
+    async fn check_resume_sample(
+        &self,
+        generation: &str,
+        content_id: &str,
+        position_us: i64,
+        duration_us: i64,
+        header: &Header<'_>,
+    ) -> production::Result<()> {
+        validation::id(content_id)?;
+        media::position_us(position_us, duration_us)?;
+        self.ready(generation, header).await?;
+        self.item(content_id).await?;
         Ok(())
     }
 
@@ -646,6 +683,32 @@ impl AdditionsIface {
 }
 
 #[derive(Clone)]
+struct ResumePositionIface(LibraryService);
+#[zbus::interface(name = "org.arinn.LibraryResumePosition1")]
+impl ResumePositionIface {
+    async fn set_position(
+        &self,
+        generation: &str,
+        content_id: &str,
+        position_us: i64,
+        duration_us: i64,
+        #[zbus(header)] header: Header<'_>,
+    ) -> production::Result<()> {
+        self.0
+            .check_resume_sample(generation, content_id, position_us, duration_us, &header)
+            .await?;
+        self.0
+            .extensions
+            .resume_position
+            .as_ref()
+            .ok_or(ErrorCode::Unsupported)?
+            .set_position(content_id.into(), position_us, duration_us)
+            .await
+            .map_err(Into::into)
+    }
+}
+
+#[derive(Clone)]
 struct ResumeIface(LibraryService);
 #[zbus::interface(name = "org.arinn.LibraryResume1")]
 impl ResumeIface {
@@ -676,10 +739,9 @@ impl ResumeIface {
         ended: bool,
         #[zbus(header)] header: Header<'_>,
     ) -> production::Result<()> {
-        validation::id(content_id)?;
-        media::position_us(position_us, duration_us)?;
-        self.0.ready(generation, &header).await?;
-        self.0.item(content_id).await?;
+        self.0
+            .check_resume_sample(generation, content_id, position_us, duration_us, &header)
+            .await?;
         self.0
             .extensions
             .resume
@@ -905,6 +967,12 @@ impl Endpoint for LibraryService {
                 .object_server()
                 .at(PROVIDER_PATH, ResumeIface(self.clone()))
                 .await?;
+            if self.extensions.resume_position.is_some() {
+                connection
+                    .object_server()
+                    .at(PROVIDER_PATH, ResumePositionIface(self.clone()))
+                    .await?;
+            }
             let connection = connection.clone();
             let mut updates = self.resume_updates.subscribe();
             tokio::spawn(async move {
@@ -990,6 +1058,7 @@ mod unchanged_revision_tests {
         let extensions = LibraryExtensions::default().resume(Idle);
         let service =
             LibraryService::with_extensions(Idle, vec![], vec![], "available", extensions).unwrap();
+        assert_eq!(service.feature_names(), [FEATURE_RESUME]);
         let (generation, mut updates) = registered(&service).await;
         let mut resumes = service.resume_updates.subscribe();
         resumes.borrow_and_update();

@@ -153,6 +153,7 @@ The desktop ApplicationProvider owns browser application launch. The Chrome prov
 - **Extension** (`plugins/chrome/extension`, installed to `/usr/share/arinn/chrome-extension`):
   - MV3 service worker; `key` fixes the ID `eajlncomibfmpmkhkbcdmajmkpfaaibf`;
   - sends `{"type":"snapshot","windows":[{id,focused}],"tabs":[{id,windowId,title,url,active,audible}]}`, debounced by 150 ms;
+  - keeps each full read tied to its native port and orders successful posts by read start. A late reply cannot restore closed tabs after a newer snapshot or cross a reconnect. Pending reads do not prevent publication during a burst of events.
   - executes `{"type":"command","serial","action","tabId","url"}` (`activate`, `close`, `open`) and answers `{"type":"result","serial","error"}`;
   - skips incognito windows and tabs;
   - window per activity ([ADR-0050](../adr/0050-window-per-browser-activity.md), [#100](https://github.com/LimeBeck/arinn/issues/100)): every window Arinn manages has the Chrome window type `popup`, so the rules survive a service worker restart without a `storage` permission. Snapshots list `normal` and `popup` windows;
@@ -245,9 +246,17 @@ The shell distinguishes `none` (not completed), `pending` (waiting for import),
 Unsupported reply), and `unavailable` (no mapped outputs). Pending attempts are
 throttled to at most one pass per five seconds per download provider. Checkpoints
 are pruned only against a complete snapshot with backend `available`, never an
-unavailable or degraded snapshot. Import and snapshot work runs asynchronously;
-SQLite work runs on blocking workers. Provider generations are checked before and
-after import work, and imports are serialized across generation watchers.
+unavailable or degraded snapshot. Before publishing the first queue, each
+watcher reads saved checkpoints without waiting for the import lock. Only
+matching completed jobs regain their Watch targets, so a restart does not
+announce old imports again. A failed read retries before publication.
+Each watcher publishes the queue before requesting import work.
+One worker per registration processes the
+latest queue with at most one pending request. The import lock still serializes
+checkpoint writes across generations. SQLite work runs on blocking workers.
+Before sending a batch or committing its result, the daemon checks that a
+newer queue still contains the completed job with the same output mapping.
+Replies from a replaced library cannot make a pending import terminal.
 
 Verification is in `runtime/download_tests.rs` (private buses, synthetic providers)
 and the storage migration tests. It covers duplicates, restart after an ambiguous

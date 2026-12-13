@@ -12,12 +12,15 @@ use std::{
     pin::Pin,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
 #[derive(Clone, Default)]
-struct Handler(Arc<AtomicUsize>);
+struct Handler {
+    commands: Arc<AtomicUsize>,
+    stall_read: Arc<AtomicBool>,
+}
 impl MusicHandler for Handler {
     fn supports_assets(&self) -> bool {
         true
@@ -39,8 +42,11 @@ impl MusicHandler for Handler {
     }
     fn state(&self) -> Pin<Box<dyn Future<Output = Result<State, ErrorCode>> + Send + '_>> {
         Box::pin(async move {
+            if self.stall_read.swap(false, Ordering::SeqCst) {
+                return std::future::pending().await;
+            }
             Ok(State {
-                revision: self.0.load(Ordering::SeqCst) as u64 + 1,
+                revision: self.commands.load(Ordering::SeqCst) as u64 + 1,
                 actions: vec!["scan".into()],
                 ..State::default()
             })
@@ -69,8 +75,11 @@ impl MusicHandler for Handler {
         _command: Command,
     ) -> Pin<Box<dyn Future<Output = Result<State, ErrorCode>> + Send + '_>> {
         Box::pin(async move {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            self.state().await
+            let first = self.commands.fetch_add(1, Ordering::SeqCst) == 0;
+            let result = self.state().await;
+            // The first command commits, then its follow-up state read stalls.
+            self.stall_read.store(first, Ordering::SeqCst);
+            result
         })
     }
     fn reset(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
@@ -283,14 +292,21 @@ async fn scenario() {
         text: String::new(),
     };
     let payload = music::encode(&command).unwrap();
-    let receipt = proxy.command(&generation, client, &payload).await.unwrap();
+    let receipt = tokio::time::timeout(
+        Duration::from_secs(6),
+        proxy.command(&generation, client, &payload),
+    )
+    .await
+    .expect("committed command lost its receipt")
+    .unwrap();
+    assert!(!handler.stall_read.load(Ordering::SeqCst));
     assert_eq!(
         proxy.command(&generation, client, &payload).await.unwrap(),
         receipt
     );
-    assert_eq!(handler.0.load(Ordering::SeqCst), 1);
+    assert_eq!(handler.commands.load(Ordering::SeqCst), 1);
     proxy.command(&generation, other, &payload).await.unwrap();
-    assert_eq!(handler.0.load(Ordering::SeqCst), 2);
+    assert_eq!(handler.commands.load(Ordering::SeqCst), 2);
     command.entity = "changed".into();
     assert_eq!(
         error(

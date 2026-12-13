@@ -85,12 +85,8 @@ resume extension. Phase statuses and acceptance criteria are unchanged.
 | [Artwork #952](https://github.com/LimeBeck/arinn/pull/960) | The scan lists artwork once per directory for 1, 32 and 128 films and picks up changes on the next scan. |
 | [Address and search #953](https://github.com/LimeBeck/arinn/pull/961) | Address previews skip settings. Search previews still read the current engine off the async runtime. A fixture with 12 of each reduced settings reads from 24 to 12. |
 
-**Browser window reuse [#951](https://github.com/LimeBeck/arinn/issues/951).**
-The [owner chose](https://github.com/LimeBeck/arinn/issues/951#issuecomment-7670690333)
-same-window navigation for an explicit address or search. Shortcuts only
-focus a matching window. The [decision record](https://github.com/LimeBeck/arinn/pull/968)
-and [provider contract](https://github.com/LimeBeck/arinn/pull/967) are
-separate from verification of the second destination in the running browser.
+The remaining finding, [browser window reuse #951](https://github.com/LimeBeck/arinn/issues/951),
+is tracked separately.
 
 ## Parallel UI work alongside Phase 1
 

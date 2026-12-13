@@ -1,0 +1,1 @@
+- Resolving a typed address skips the search settings file. Search previews read the current engine without blocking the daemon's async workers.

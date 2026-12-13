@@ -69,24 +69,28 @@ step 3a). New music features remain on hold through step 3c under ADR-0147.
 
 ### Regression work proposed after the master review
 
-State synchronization has priority. The following results are on
-[master at `bb607ab3`](https://github.com/LimeBeck/arinn/tree/bb607ab33f1b62bbe59262554b7164b0c7dd2620).
-Phase statuses and acceptance criteria are unchanged.
+State synchronization has priority. [Master at `88331712`](https://github.com/LimeBeck/arinn/tree/883317125f570d3b3d3e28bab84a0b72b65c5408)
+includes fixes for 11 of the 12 findings in #942–#953 and the prerequisite
+resume extension. Phase statuses and acceptance criteria are unchanged.
 
 | Merged work | Regression coverage |
 | --- | --- |
 | [Media reads #942](https://github.com/LimeBeck/arinn/pull/954) | A failed read or rejected revision breaks tracking continuity. A cached session cannot advance Continue during an outage or invent a stop on recovery. |
 | [Resume publication #944](https://github.com/LimeBeck/arinn/pull/957) | A delayed write cannot undo a restart or drop another film's saved position from the published snapshot. |
-| [Position-only writes #955](https://github.com/LimeBeck/arinn/pull/956) | The optional [resume extension](docs/adr/0149-resume-position.md) can preserve a seek target without changing completion. Daemon and library adoption are tracked separately in #943. |
+| [Position-only writes #955](https://github.com/LimeBeck/arinn/pull/956) and [paused seeks #943](https://github.com/LimeBeck/arinn/pull/960) | The daemon and library use the optional [resume extension](docs/adr/0149-resume-position.md). A paused seek into the credits survives reopening without marking the film watched. Playback and confirmed EOF still count. |
+| [Browser snapshots #945](https://github.com/LimeBeck/arinn/pull/958) | A delayed snapshot cannot restore closed tabs after a newer update or a reconnect. |
+| [Music SDK #946](https://github.com/LimeBeck/arinn/pull/965) | A stalled read cannot block registration or overwrite newer state. A retried command keeps its committed result. |
+| [Downloads #950](https://github.com/LimeBeck/arinn/pull/959) | The queue advances during a blocked import. The first page after restart restores matching Watch targets. Replaced providers and remapped outputs cannot publish stale results. |
+| [Library imports #947–#949](https://github.com/LimeBeck/arinn/pull/960) | Replays check the current output path. A missing subtitle no longer suppresses a valid video. Hard links within a root keep one playable item and preserve resume history across rescans. |
+| [Artwork #952](https://github.com/LimeBeck/arinn/pull/960) | The scan lists artwork once per directory for 1, 32 and 128 films and picks up changes on the next scan. |
+| [Address and search #953](https://github.com/LimeBeck/arinn/pull/961) | Address previews skip settings. Search previews still read the current engine off the async runtime. A fixture with 12 of each reduced settings reads from 24 to 12. |
 
-| Area | Follow-up tasks and verification |
-| --- | --- |
-| Playback | [#943](https://github.com/LimeBeck/arinn/issues/943) keeps a paused seek into the credits resumable after reopening the library. Playback and confirmed EOF must still complete the item. |
-| Browser | [#945](https://github.com/LimeBeck/arinn/issues/945) checks out-of-order snapshots and reconnection. [#953](https://github.com/LimeBeck/arinn/issues/953) measures configuration reads while typing. The owner decides how typed requests reuse windows in [#951](https://github.com/LimeBeck/arinn/issues/951). |
-| Music SDK | [#946](https://github.com/LimeBeck/arinn/issues/946) bounds stalled reads and checks that replacing a registration excludes late results. |
-| Downloads | [#950](https://github.com/LimeBeck/arinn/issues/950) checks whether a blocked import delays queue updates or affects a replacement registration. |
-| Library import | Revalidate [remapped outputs #947](https://github.com/LimeBeck/arinn/issues/947), tolerate [missing sidecars #948](https://github.com/LimeBeck/arinn/issues/948) and preserve [hard-link identity #949](https://github.com/LimeBeck/arinn/issues/949) across rescans. |
-| Artwork | [#952](https://github.com/LimeBeck/arinn/issues/952) counts directory reads as the collection grows and checks poster changes on rescan. |
+**Browser window reuse [#951](https://github.com/LimeBeck/arinn/issues/951).**
+The [owner chose](https://github.com/LimeBeck/arinn/issues/951#issuecomment-7670690333)
+same-window navigation for an explicit address or search. Shortcuts only
+focus a matching window. The [decision record](https://github.com/LimeBeck/arinn/pull/968)
+and [provider contract](https://github.com/LimeBeck/arinn/pull/967) are
+separate from verification of the second destination in the running browser.
 
 ## Parallel UI work alongside Phase 1
 

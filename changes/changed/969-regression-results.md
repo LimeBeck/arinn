@@ -1,0 +1,1 @@
+- Updated the roadmap with merged fixes, regression evidence and the owner's browser window reuse decision.

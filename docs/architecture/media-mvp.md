@@ -51,6 +51,11 @@ The provider also lists `LibraryRoots1` and publishes every configured root exac
 
 MVP metadata: title, year, season and episode from the file name and sidecar NFO; duration and languages from ffprobe when it is installed; local poster and fanart next to the video become asset ids. When data is missing: the file name, an empty artwork id and unknown fields — never an invented plot or year. NFO XML is parsed without external entities or network DTDs. A long item is completed by a short playback step into the final 90 seconds, or by confirmed EOF; a seek does not complete it. Online enrichment is not required for a usable MVP and may be added later through provider configuration. This fallback works with any folder and needs no API key.
 
+During a scan the library indexes artwork names once per directory. Film,
+episode and series lookups share the index until that scan commits. The
+next scan rereads names. Serving a specific asset still checks the current
+file and root independently.
+
 The library provider serves local poster and fanart bytes through `AssetProvider1`
 (ADR-0062). Only artwork ids belonging to available catalogue items in the current
 configured roots resolve. Lookup releases the catalogue lock before filesystem

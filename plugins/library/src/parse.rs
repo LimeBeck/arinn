@@ -7,6 +7,7 @@
 use crate::recognition::Rules;
 use arinn_protocol::validation;
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -353,59 +354,102 @@ pub fn artwork(
     stem: &str,
     episode: bool,
 ) -> (Option<PathBuf>, Option<PathBuf>) {
-    let (poster_named, poster_plain): (&[&str], &[&str]) = if episode {
-        (
-            &["-thumb.jpg", "-thumb.png", "-poster.jpg", "-poster.png"],
-            &[],
-        )
-    } else {
-        (
-            &["-poster.jpg", "-poster.png"],
-            &["poster.jpg", "poster.png", "folder.jpg", "cover.jpg"],
-        )
-    };
-    let fanart_plain: &[&str] = if episode {
-        &[]
-    } else {
-        &["fanart.jpg", "fanart.png", "backdrop.jpg", "backdrop.png"]
-    };
-    (
-        find_art(root, directory, stem, poster_named, poster_plain),
-        find_art(
-            root,
-            directory,
-            stem,
-            &["-fanart.jpg", "-fanart.png"],
-            fanart_plain,
-        ),
-    )
+    // Asset reads must observe the current directory and recheck containment.
+    ArtworkIndex::default().resolve(root, directory, stem, episode)
 }
 
-fn find_art(
-    root: &Path,
-    directory: &Path,
-    stem: &str,
-    prefixed: &[&str],
-    plain: &[&str],
-) -> Option<PathBuf> {
-    let entries = fs::read_dir(directory).ok()?;
-    let mut names = Vec::new();
+type ArtworkNames = HashMap<String, PathBuf>;
+
+/// Cache candidate names for the lifetime of one scan. Never cache trust in
+/// a symlink target or reuse a previous scan's negative result.
+#[derive(Default)]
+pub(crate) struct ArtworkIndex {
+    directories: HashMap<PathBuf, ArtworkNames>,
+}
+
+impl ArtworkIndex {
+    pub(crate) fn resolve(
+        &mut self,
+        root: &Path,
+        directory: &Path,
+        stem: &str,
+        episode: bool,
+    ) -> (Option<PathBuf>, Option<PathBuf>) {
+        let names = self
+            .directories
+            .entry(directory.to_owned())
+            .or_insert_with(|| artwork_names(directory));
+        let (poster_named, poster_plain): (&[&str], &[&str]) = if episode {
+            (
+                &["-thumb.jpg", "-thumb.png", "-poster.jpg", "-poster.png"],
+                &[],
+            )
+        } else {
+            (
+                &["-poster.jpg", "-poster.png"],
+                &["poster.jpg", "poster.png", "folder.jpg", "cover.jpg"],
+            )
+        };
+        let fanart_plain: &[&str] = if episode {
+            &[]
+        } else {
+            &["fanart.jpg", "fanart.png", "backdrop.jpg", "backdrop.png"]
+        };
+        (
+            find_art(root, names, stem, poster_named, poster_plain),
+            find_art(
+                root,
+                names,
+                stem,
+                &["-fanart.jpg", "-fanart.png"],
+                fanart_plain,
+            ),
+        )
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ARTWORK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn artwork_names(directory: &Path) -> ArtworkNames {
+    #[cfg(test)]
+    ARTWORK_READS.set(ARTWORK_READS.get() + 1);
+    let mut names = ArtworkNames::new();
+    let Ok(entries) = fs::read_dir(directory) else {
+        return names;
+    };
     for entry in entries.flatten() {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        names.push((name.to_ascii_lowercase(), entry.path()));
+        let key = name.to_ascii_lowercase();
+        if key.ends_with(".jpg") || key.ends_with(".png") {
+            names.entry(key).or_insert_with(|| entry.path());
+        }
     }
+    names
+}
+
+fn find_art(
+    root: &Path,
+    names: &ArtworkNames,
+    stem: &str,
+    prefixed: &[&str],
+    plain: &[&str],
+) -> Option<PathBuf> {
+    let stem = stem.to_ascii_lowercase();
     for suffix in prefixed {
-        let want = format!("{}{suffix}", stem.to_ascii_lowercase());
-        if let Some((_, path)) = names.iter().find(|(name, _)| name == &want)
+        let want = format!("{stem}{suffix}");
+        if let Some(path) = names.get(&want)
             && art_inside(root, path)
         {
             return Some(path.clone());
         }
     }
     for candidate in plain {
-        if let Some((_, path)) = names.iter().find(|(name, _)| name == candidate)
+        if let Some(path) = names.get(*candidate)
             && art_inside(root, path)
         {
             return Some(path.clone());

@@ -835,7 +835,14 @@ impl Store {
             for mut root in discovered {
                 let id = self.root_id(&root.path)?;
                 if root.readable {
-                    self.integrate_root(&id, &root.path, root.truncated, root.files, baseline)?;
+                    self.integrate_root(
+                        &id,
+                        &root.path,
+                        root.truncated,
+                        root.files,
+                        baseline,
+                        &mut root.artwork,
+                    )?;
                     self.conn
                         .execute_batch("SAVEPOINT arinn_folders")
                         .map_err(|_| ErrorCode::Internal)?;
@@ -883,6 +890,7 @@ impl Store {
         truncated: bool,
         files: Vec<DiskFile>,
         baseline: &ScanBaseline,
+        artwork: &mut parse::ArtworkIndex,
     ) -> Result<(), ErrorCode> {
         let existing = self.load_root(root_id)?;
         let paired = pair_files(&existing, files);
@@ -947,6 +955,7 @@ impl Store {
             &metas,
             &mut descriptions,
             &self.configured_rules,
+            artwork,
         );
         self.replace_root(root_id, &rows, &descriptions)
     }
@@ -967,7 +976,8 @@ impl Store {
         }
         // A video that vanished or became unreadable after the caller's
         // checks stays retryable instead of passing for an extra.
-        let Some(file) = disk_file(root, path, &settings.recognition)? else {
+        let mut artwork = parse::ArtworkIndex::default();
+        let Some(file) = disk_file(root, path, &settings.recognition, &mut artwork)? else {
             return Err(ErrorCode::Unavailable);
         };
         let existing = self.load_root(root_id)?;
@@ -1015,6 +1025,7 @@ impl Store {
             &metas,
             &mut descriptions,
             &self.configured_rules,
+            &mut artwork,
         );
         self.replace_root(root_id, &rows, &descriptions)?;
         let parent = path
@@ -1516,6 +1527,7 @@ fn changed_during_scan(row: &Row, baseline: &ScanBaseline) -> bool {
 }
 
 struct RootScan {
+    artwork: parse::ArtworkIndex,
     path: PathBuf,
     readable: bool,
     truncated: bool,
@@ -1528,8 +1540,10 @@ fn discover(settings: &Settings, mounts: &MountTables) -> Vec<RootScan> {
         .roots
         .iter()
         .map(|path| {
+            let mut artwork = parse::ArtworkIndex::default();
             if !root_available(path, mounts) {
                 return RootScan {
+                    artwork,
                     path: path.clone(),
                     readable: false,
                     truncated: false,
@@ -1551,9 +1565,14 @@ fn discover(settings: &Settings, mounts: &MountTables) -> Vec<RootScan> {
             );
             let files = paths
                 .iter()
-                .filter_map(|file| disk_file(path, file, &settings.recognition).ok().flatten())
+                .filter_map(|file| {
+                    disk_file(path, file, &settings.recognition, &mut artwork)
+                        .ok()
+                        .flatten()
+                })
                 .collect();
             RootScan {
+                artwork,
                 path: path.clone(),
                 readable: true,
                 truncated,
@@ -1752,7 +1771,12 @@ fn regular_file_inside(root: &Path, path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|meta| meta.is_file()) && contained(root, path)
 }
 
-fn disk_file(root: &Path, path: &Path, rules: &Rules) -> Result<Option<DiskFile>, ErrorCode> {
+fn disk_file(
+    root: &Path,
+    path: &Path,
+    rules: &Rules,
+    artwork: &mut parse::ArtworkIndex,
+) -> Result<Option<DiskFile>, ErrorCode> {
     let Some(rel) = relative(root, path) else {
         return Ok(None);
     };
@@ -1774,7 +1798,7 @@ fn disk_file(root: &Path, path: &Path, rules: &Rules) -> Result<Option<DiskFile>
         .unwrap_or_default();
     let directory = path.parent().unwrap_or(root);
     let episode = parsed.kind == parse::Kind::Episode;
-    let (poster, fanart) = parse::artwork(root, directory, stem, episode);
+    let (poster, fanart) = artwork.resolve(root, directory, stem, episode);
     Ok(Some(DiskFile {
         rel,
         absolute: path.to_path_buf(),
@@ -1954,6 +1978,7 @@ fn link_series(
     metas: &HashMap<String, SeriesMeta>,
     descriptions: &mut HashMap<String, String>,
     rules: &Rules,
+    artwork: &mut parse::ArtworkIndex,
 ) {
     let mut pool = existing;
     let named_folders = named_series_folders(rows, rules);
@@ -2040,7 +2065,7 @@ fn link_series(
                     series.year = year;
                 }
             }
-            let (poster, fanart) = parse::artwork(root, &root.join(metadata_dir), "*", false);
+            let (poster, fanart) = artwork.resolve(root, &root.join(metadata_dir), "*", false);
             series.poster_id = art_id(poster.is_some(), &series.poster_id);
             series.fanart_id = art_id(fanart.is_some(), &series.fanart_id);
         } else if key.starts_with("name:") {
@@ -2264,6 +2289,41 @@ mod tests {
     use std::sync::{LazyLock, Mutex};
 
     static PROGRESS_SQL: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+    #[test]
+    fn artwork_reads_are_per_directory_and_expire_between_scans() {
+        let dir = std::env::temp_dir().join(format!("arinn-artwork-{}", Uuid::new_v4()));
+        let root = dir.join("media");
+        fs::create_dir_all(&root).unwrap();
+        let settings = Settings {
+            roots: vec![root.clone(), dir.join("offline")],
+            probe: false,
+            ..Settings::default()
+        };
+        let mut store = Store::open(&dir.join("library.sqlite3")).unwrap();
+        store.use_mount_tables(MountTables::default());
+        for count in [1, 32, 128] {
+            for number in 0..count {
+                fs::write(root.join(format!("Film{number}.mkv")), b"video").unwrap();
+            }
+            if count == 32 {
+                fs::write(root.join("pOsTeR.Jpg"), b"art").unwrap();
+            } else if count == 128 {
+                fs::remove_file(root.join("pOsTeR.Jpg")).unwrap();
+            }
+            parse::ARTWORK_READS.set(0);
+            store.scan(&settings).unwrap();
+            assert_eq!(parse::ARTWORK_READS.get(), 1, "{count} films");
+            let items = store.snapshot().unwrap().1;
+            assert_eq!(items.len(), count);
+            assert!(
+                items
+                    .iter()
+                    .all(|row| row.poster.is_empty() == (count != 32))
+            );
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn named_season_sidecars_refresh_without_changing_series_identity() {
@@ -2622,9 +2682,14 @@ mod tests {
         fs::write(&gone, b"gone").unwrap();
         fs::remove_file(&gone).unwrap();
         assert!(
-            disk_file(&root, &gone, &Rules::default())
-                .unwrap()
-                .is_none()
+            disk_file(
+                &root,
+                &gone,
+                &Rules::default(),
+                &mut parse::ArtworkIndex::default()
+            )
+            .unwrap()
+            .is_none()
         );
         let _ = fs::remove_dir_all(&dir);
     }

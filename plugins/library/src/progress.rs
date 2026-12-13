@@ -22,18 +22,26 @@ pub struct Progress {
     pub completed: bool,
 }
 
+pub fn apply_position(
+    previous: &Progress,
+    position_us: i64,
+    duration_us: i64,
+) -> Result<Progress, ErrorCode> {
+    media::position_us(position_us, duration_us)?;
+    Ok(Progress {
+        position_us,
+        duration_us,
+        completed: previous.completed,
+    })
+}
+
 pub fn apply_progress(
     previous: &Progress,
     position_us: i64,
     duration_us: i64,
     ended: bool,
 ) -> Result<Progress, ErrorCode> {
-    media::position_us(position_us, duration_us)?;
-    let mut next = Progress {
-        position_us,
-        duration_us,
-        completed: previous.completed,
-    };
+    let mut next = apply_position(previous, position_us, duration_us)?;
     if ended {
         next.completed = true;
         if duration_us >= 0 {

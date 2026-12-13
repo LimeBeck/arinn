@@ -330,10 +330,11 @@ impl Store {
     }
 
     pub fn scan(&mut self, settings: &Settings) -> Result<(), ErrorCode> {
-        let baseline = self.item_ids()?;
+        let baseline = self.scan_baseline()?;
         let mut discovered = discover(settings, &self.mount_tables());
         attach_probes(self, settings, &mut discovered)?;
         self.commit_discovered(settings, discovered, &baseline)
+            .map(|_| ())
     }
 
     /// Resolve only a currently published local artwork id. Filesystem work is
@@ -636,6 +637,19 @@ impl Store {
         })
     }
 
+    pub fn set_position(
+        &mut self,
+        id: &str,
+        position_us: i64,
+        duration_us: i64,
+    ) -> Result<(), ErrorCode> {
+        if self.item_row(id)?.is_none() {
+            return Err(ErrorCode::NotFound);
+        }
+        let next = progress::apply_position(&self.progress_of(id)?, position_us, duration_us)?;
+        self.write_progress(id, &next)
+    }
+
     pub fn set_progress(
         &mut self,
         id: &str,
@@ -679,22 +693,35 @@ impl Store {
     fn import_inner(&mut self, candidates: &[ImportCandidate]) -> Result<Vec<String>, ErrorCode> {
         let mut ids = Vec::with_capacity(candidates.len());
         for candidate in candidates {
-            if let Some(existing) = self.completion(candidate)? {
-                if ids.iter().any(|id| id == &existing) {
-                    return Err(ErrorCode::InvalidArgument);
-                }
-                ids.push(existing);
-                continue;
-            }
             let path = uri::path_from_uri(&candidate.file_uri)?;
-            if !path.is_file() {
-                return Err(ErrorCode::Unavailable);
-            }
-            let root = self.available_root_for(&path)?;
-            if !contained(&root, &path) {
-                return Err(ErrorCode::InvalidArgument);
-            }
+            let Some(root) = self.available_root_for(&path)? else {
+                continue;
+            };
             let root_id = self.root_id(&root)?;
+            // A download can keep its output ID when the mapped path changes.
+            // Only reuse a ledger hit if it still points at this playable row.
+            let rel = relative(&root, &path).ok_or(ErrorCode::InvalidArgument)?;
+            if let Some(existing) = self.completion(candidate)?
+                && let Some(row) = self.item_row(&existing)?
+                && row.available
+                && row.kind != "series"
+            {
+                if row.root_id == root_id && row.rel_path == rel {
+                    if ids.iter().any(|id| id == &existing) {
+                        return Err(ErrorCode::InvalidArgument);
+                    }
+                    ids.push(existing);
+                    continue;
+                }
+                // The replacement may be a different film. Keep its predecessor's
+                // resume but stop advertising a vanished file immediately.
+                let previous = self.root_path_of(&row)?.join(&row.rel_path);
+                if !previous.is_file() {
+                    self.conn
+                        .execute("UPDATE items SET available = 0 WHERE id = ?1", [&existing])
+                        .map_err(|_| ErrorCode::Internal)?;
+                }
+            }
             let settings = Settings {
                 probe: false,
                 recognition: self.configured_rules.clone(),
@@ -709,7 +736,9 @@ impl Store {
             self.conn
                 .execute(
                     "INSERT INTO import_ledger (provider_id, job_id, completion_id, item_id)
-                     VALUES (?1, ?2, ?3, ?4)",
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(provider_id, job_id, completion_id)
+                     DO UPDATE SET item_id = excluded.item_id",
                     params![
                         candidate.source.provider_id,
                         candidate.source.local_id,
@@ -779,8 +808,8 @@ impl Store {
         &mut self,
         settings: &Settings,
         discovered: Vec<RootScan>,
-        baseline: &HashSet<String>,
-    ) -> Result<(), ErrorCode> {
+        baseline: &ScanBaseline,
+    ) -> Result<Vec<(PathBuf, bool)>, ErrorCode> {
         self.conn
             .execute_batch("SAVEPOINT arinn_scan")
             .map_err(|_| ErrorCode::Internal)?;
@@ -802,10 +831,18 @@ impl Store {
                     self.mark_root_unavailable(id)?;
                 }
             }
-            for root in discovered {
+            let mut readable = Vec::with_capacity(discovered.len());
+            for mut root in discovered {
                 let id = self.root_id(&root.path)?;
                 if root.readable {
-                    self.integrate_root(&id, &root.path, root.truncated, root.files, baseline)?;
+                    self.integrate_root(
+                        &id,
+                        &root.path,
+                        root.truncated,
+                        root.files,
+                        baseline,
+                        &mut root.artwork,
+                    )?;
                     self.conn
                         .execute_batch("SAVEPOINT arinn_folders")
                         .map_err(|_| ErrorCode::Internal)?;
@@ -821,10 +858,18 @@ impl Store {
                     }
                     result?;
                 } else {
-                    self.mark_root_unavailable(&id)?;
+                    // A committed import may have observed a remount after
+                    // discovery. Recheck only when we have that newer evidence.
+                    root.readable = self.load_root(&id)?.iter().any(|row| {
+                        row.kind != "series" && row.available && changed_during_scan(row, baseline)
+                    }) && root_available(&root.path, &self.mount_tables());
+                    if !root.readable {
+                        self.mark_root_unavailable(&id)?;
+                    }
                 }
+                readable.push((root.path, root.readable));
             }
-            Ok(())
+            Ok(readable)
         })();
         if result.is_ok() {
             self.conn
@@ -844,7 +889,8 @@ impl Store {
         root: &Path,
         truncated: bool,
         files: Vec<DiskFile>,
-        baseline: &HashSet<String>,
+        baseline: &ScanBaseline,
+        artwork: &mut parse::ArtworkIndex,
     ) -> Result<(), ErrorCode> {
         let existing = self.load_root(root_id)?;
         let paired = pair_files(&existing, files);
@@ -856,6 +902,14 @@ impl Store {
         let mut metas = HashMap::new();
         let mut descriptions = HashMap::new();
         for (file, old) in paired {
+            // A concurrent remap can retain the UUID and fingerprint. Never
+            // let an older discovery put the old path or availability back.
+            if let Some(ref current) = old
+                && changed_during_scan(current, baseline)
+            {
+                rows.push(current.clone());
+                continue;
+            }
             let meta = (file.parsed.kind == Kind::Episode).then(|| SeriesMeta {
                 title: file.parsed.series_title.clone(),
                 has_year: file.parsed.series_has_year,
@@ -874,7 +928,7 @@ impl Store {
                 if !claimed.contains(&row.id) {
                     // An import during discovery or ffprobe is not in the
                     // discovery result. Keep that row instead of hiding it.
-                    if !baseline.contains(&row.id) {
+                    if changed_during_scan(row, baseline) {
                         rows.push(row.clone());
                         continue;
                     }
@@ -901,6 +955,7 @@ impl Store {
             &metas,
             &mut descriptions,
             &self.configured_rules,
+            artwork,
         );
         self.replace_root(root_id, &rows, &descriptions)
     }
@@ -921,21 +976,15 @@ impl Store {
         }
         // A video that vanished or became unreadable after the caller's
         // checks stays retryable instead of passing for an extra.
-        let Some(file) = disk_file(root, path, &settings.recognition)? else {
+        let mut artwork = parse::ArtworkIndex::default();
+        let Some(file) = disk_file(root, path, &settings.recognition, &mut artwork)? else {
             return Err(ErrorCode::Unavailable);
         };
         let existing = self.load_root(root_id)?;
-        let old = existing
-            .iter()
-            .find(|row| row.kind != "series" && row.rel_path == file.rel)
-            .cloned()
-            .or_else(|| {
-                existing
-                    .iter()
-                    .find(|row| row.kind != "series" && same_fingerprint(row, &file))
-                    .cloned()
-            });
-        let mut pair = (file, old);
+        // Import and scan must agree when an old alias is also a known path.
+        let mut pair = pair_files(&existing, vec![file])
+            .pop()
+            .ok_or(ErrorCode::Internal)?;
         if settings.probe && needs_probe(&pair.0, pair.1.as_ref()) {
             pair.0.fresh_probe = probe_one(&settings.ffprobe, &pair.0.absolute);
         }
@@ -969,6 +1018,7 @@ impl Store {
             &metas,
             &mut descriptions,
             &self.configured_rules,
+            &mut artwork,
         );
         self.replace_root(root_id, &rows, &descriptions)?;
         let parent = path
@@ -1081,7 +1131,7 @@ impl Store {
     /// outer root skips a nested configured root). An unavailable root never
     /// falls back to an outer one, so an import cannot catalogue a file a
     /// scan would not (review of #557).
-    fn available_root_for(&self, path: &Path) -> Result<PathBuf, ErrorCode> {
+    fn available_root_for(&self, path: &Path) -> Result<Option<PathBuf>, ErrorCode> {
         let root = self
             .configured_roots
             .iter()
@@ -1091,10 +1141,31 @@ impl Store {
         if !root_available(root, &self.mount_tables()) {
             return Err(ErrorCode::Unavailable);
         }
+        if !path.is_file() {
+            // A removed subtitle (possibly its entire subdirectory) must not
+            // poison the batch. Validate the nearest existing ancestor. Never
+            // skip a video, an unreadable entry, or a dangling symlink.
+            if !parse::is_video(path) && relative(root, path).is_some() {
+                let mut ancestor = path;
+                while ancestor != root
+                    && fs::symlink_metadata(ancestor)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                {
+                    ancestor = ancestor.parent().ok_or(ErrorCode::InvalidArgument)?;
+                }
+                if ancestor != path {
+                    if !contained(root, ancestor) {
+                        return Err(ErrorCode::InvalidArgument);
+                    }
+                    return Ok(None);
+                }
+            }
+            return Err(ErrorCode::Unavailable);
+        }
         if !contained(root, path) {
             return Err(ErrorCode::InvalidArgument);
         }
-        Ok(root.clone())
+        Ok(Some(root.clone()))
     }
 
     /// The item a completed download output was imported as. ADR-0067 keys
@@ -1147,14 +1218,14 @@ impl Store {
         self.load_filtered(root_id)
     }
 
-    fn item_ids(&self) -> Result<HashSet<String>, ErrorCode> {
+    fn scan_baseline(&self) -> Result<ScanBaseline, ErrorCode> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id FROM items")
+            .prepare("SELECT id, rel_path, available FROM items WHERE kind != 'series'")
             .map_err(|_| ErrorCode::Internal)?;
-        stmt.query_map([], |row| row.get(0))
+        stmt.query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))
             .map_err(|_| ErrorCode::Internal)?
-            .collect::<Result<HashSet<_>, _>>()
+            .collect::<Result<HashMap<_, _>, _>>()
             .map_err(|_| ErrorCode::Internal)
     }
 
@@ -1440,7 +1511,16 @@ fn contained(root: &Path, path: &Path) -> bool {
     path.starts_with(root)
 }
 
+type ScanBaseline = HashMap<String, (String, bool)>;
+
+fn changed_during_scan(row: &Row, baseline: &ScanBaseline) -> bool {
+    baseline
+        .get(&row.id)
+        .is_none_or(|(rel, available)| *rel != row.rel_path || *available != row.available)
+}
+
 struct RootScan {
+    artwork: parse::ArtworkIndex,
     path: PathBuf,
     readable: bool,
     truncated: bool,
@@ -1453,8 +1533,10 @@ fn discover(settings: &Settings, mounts: &MountTables) -> Vec<RootScan> {
         .roots
         .iter()
         .map(|path| {
+            let mut artwork = parse::ArtworkIndex::default();
             if !root_available(path, mounts) {
                 return RootScan {
+                    artwork,
                     path: path.clone(),
                     readable: false,
                     truncated: false,
@@ -1476,9 +1558,14 @@ fn discover(settings: &Settings, mounts: &MountTables) -> Vec<RootScan> {
             );
             let files = paths
                 .iter()
-                .filter_map(|file| disk_file(path, file, &settings.recognition).ok().flatten())
+                .filter_map(|file| {
+                    disk_file(path, file, &settings.recognition, &mut artwork)
+                        .ok()
+                        .flatten()
+                })
                 .collect();
             RootScan {
+                artwork,
                 path: path.clone(),
                 readable: true,
                 truncated,
@@ -1489,37 +1576,64 @@ fn discover(settings: &Settings, mounts: &MountTables) -> Vec<RootScan> {
         .collect()
 }
 
-fn pair_files(existing: &[Row], files: Vec<DiskFile>) -> Vec<(DiskFile, Option<Row>)> {
+fn pair_files(existing: &[Row], mut files: Vec<DiskFile>) -> Vec<(DiskFile, Option<Row>)> {
+    let mut paths = HashMap::new();
+    let mut inodes = HashMap::<i64, Vec<&Row>>::new();
+    for row in existing.iter().filter(|row| row.kind != "series") {
+        if let Some(inode) = row.inode {
+            inodes.entry(inode).or_default().push(row);
+        }
+        // The unavailable history of a displaced item can share a path
+        // with the live row after the original link has disappeared.
+        let entry = paths.entry(row.rel_path.as_str()).or_insert(row);
+        if row.available {
+            *entry = row;
+        }
+    }
+    // Pick the representative before assigning UUIDs. If two known paths
+    // become aliases, prefer the one that kept its file. Reserve path matches
+    // before considering renames and break ties independently of readdir order.
+    let priority = |file: &DiskFile| match paths.get(file.rel.as_str()) {
+        Some(row) if row.available && same_fingerprint(row, file) => 0,
+        Some(row) if row.available => 1,
+        Some(row) if same_fingerprint(row, file) => 2,
+        Some(_) => 3,
+        None => 4,
+    };
+    files.sort_unstable_by(|a, b| {
+        priority(a)
+            .cmp(&priority(b))
+            .then_with(|| a.rel.cmp(&b.rel))
+    });
     let mut claimed = HashSet::new();
     let mut seen_inodes = HashSet::new();
     let mut paired = Vec::new();
     for file in files {
-        let by_path = existing.iter().find(|row| {
-            row.kind != "series" && row.rel_path == file.rel && !claimed.contains(&row.id)
-        });
-        let inode_taken = file.inode.is_some_and(|inode| {
-            seen_inodes.contains(&inode) || claimed_inode(existing, &claimed, Some(inode))
-        });
-        if by_path.is_none() && inode_taken {
+        if file.inode.is_some_and(|inode| !seen_inodes.insert(inode)) {
             continue;
         }
-        let by_fp = by_path.cloned().or_else(|| {
-            existing
-                .iter()
-                .find(|row| {
-                    row.kind != "series"
-                        && !claimed.contains(&row.id)
-                        && same_fingerprint(row, &file)
-                })
-                .cloned()
-        });
-        if let Some(row) = by_fp.clone() {
+        let path = paths
+            .get(file.rel.as_str())
+            .copied()
+            .filter(|row| !claimed.contains(&row.id));
+        // A live path wins. A remap or an offline root may have made both
+        // paths unavailable, so match the surviving file before reviving a
+        // displaced alias. All fingerprints here belong to this root.
+        let matched = path
+            .filter(|row| row.available)
+            .or_else(|| {
+                inodes
+                    .get(&file.inode?)?
+                    .iter()
+                    .copied()
+                    .filter(|row| !claimed.contains(&row.id) && same_fingerprint(row, &file))
+                    .max_by_key(|row| (row.available, row.rel_path == file.rel))
+            })
+            .or(path);
+        if let Some(row) = matched {
             claimed.insert(row.id.clone());
         }
-        if let Some(inode) = file.inode {
-            seen_inodes.insert(inode);
-        }
-        paired.push((file, by_fp));
+        paired.push((file, matched.cloned()));
     }
     paired
 }
@@ -1561,8 +1675,8 @@ fn attach_probes(
 }
 
 /// Walks and probes without holding `store`, then locks only to write the catalogue.
-/// Item ids recorded before the walk are the baseline: a row created while the
-/// lock is released, such as an import during ffprobe, is kept. Returns each
+/// Paths and availability captured before the walk protect rows created or
+/// remapped while the lock is released, including during ffprobe. Returns each
 /// configured root with whether it could be read: an unreadable root, such as
 /// an unmounted share, keeps its items as unavailable.
 pub fn scan_shared(
@@ -1571,7 +1685,7 @@ pub fn scan_shared(
 ) -> Result<Vec<(PathBuf, bool)>, ErrorCode> {
     let (baseline, mounts) = {
         let guard = store.lock().map_err(|_| ErrorCode::Internal)?;
-        (guard.item_ids()?, guard.mounts.clone())
+        (guard.scan_baseline()?, guard.mounts.clone())
     };
     let mounts = mounts.unwrap_or_else(MountTables::system);
     let mut discovered = discover(settings, &mounts);
@@ -1607,13 +1721,8 @@ pub fn scan_shared(
             discovered[root_index].files[file_index].fresh_probe = result;
         }
     }
-    let readable = discovered
-        .iter()
-        .map(|root| (root.path.clone(), root.readable))
-        .collect();
     let mut guard = store.lock().map_err(|_| ErrorCode::Internal)?;
-    guard.commit_discovered(settings, discovered, &baseline)?;
-    Ok(readable)
+    guard.commit_discovered(settings, discovered, &baseline)
 }
 
 fn walk(
@@ -1672,7 +1781,12 @@ fn regular_file_inside(root: &Path, path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|meta| meta.is_file()) && contained(root, path)
 }
 
-fn disk_file(root: &Path, path: &Path, rules: &Rules) -> Result<Option<DiskFile>, ErrorCode> {
+fn disk_file(
+    root: &Path,
+    path: &Path,
+    rules: &Rules,
+    artwork: &mut parse::ArtworkIndex,
+) -> Result<Option<DiskFile>, ErrorCode> {
     let Some(rel) = relative(root, path) else {
         return Ok(None);
     };
@@ -1694,7 +1808,7 @@ fn disk_file(root: &Path, path: &Path, rules: &Rules) -> Result<Option<DiskFile>
         .unwrap_or_default();
     let directory = path.parent().unwrap_or(root);
     let episode = parsed.kind == parse::Kind::Episode;
-    let (poster, fanart) = parse::artwork(root, directory, stem, episode);
+    let (poster, fanart) = artwork.resolve(root, directory, stem, episode);
     Ok(Some(DiskFile {
         rel,
         absolute: path.to_path_buf(),
@@ -1738,12 +1852,6 @@ fn same_fingerprint(row: &Row, file: &DiskFile) -> bool {
         && row.size == file.size
         && row.mtime_sec == Some(file.mtime_sec)
         && row.mtime_nsec == Some(file.mtime_nsec)
-}
-
-fn claimed_inode(existing: &[Row], claimed: &HashSet<String>, inode: Option<i64>) -> bool {
-    existing
-        .iter()
-        .any(|row| claimed.contains(&row.id) && row.inode.is_some() && row.inode == inode)
 }
 
 fn needs_probe(file: &DiskFile, old: Option<&Row>) -> bool {
@@ -1880,6 +1988,7 @@ fn link_series(
     metas: &HashMap<String, SeriesMeta>,
     descriptions: &mut HashMap<String, String>,
     rules: &Rules,
+    artwork: &mut parse::ArtworkIndex,
 ) {
     let mut pool = existing;
     let named_folders = named_series_folders(rows, rules);
@@ -1966,7 +2075,7 @@ fn link_series(
                     series.year = year;
                 }
             }
-            let (poster, fanart) = parse::artwork(root, &root.join(metadata_dir), "*", false);
+            let (poster, fanart) = artwork.resolve(root, &root.join(metadata_dir), "*", false);
             series.poster_id = art_id(poster.is_some(), &series.poster_id);
             series.fanart_id = art_id(fanart.is_some(), &series.fanart_id);
         } else if key.starts_with("name:") {
@@ -2190,6 +2299,41 @@ mod tests {
     use std::sync::{LazyLock, Mutex};
 
     static PROGRESS_SQL: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+    #[test]
+    fn artwork_reads_are_per_directory_and_expire_between_scans() {
+        let dir = std::env::temp_dir().join(format!("arinn-artwork-{}", Uuid::new_v4()));
+        let root = dir.join("media");
+        fs::create_dir_all(&root).unwrap();
+        let settings = Settings {
+            roots: vec![root.clone(), dir.join("offline")],
+            probe: false,
+            ..Settings::default()
+        };
+        let mut store = Store::open(&dir.join("library.sqlite3")).unwrap();
+        store.use_mount_tables(MountTables::default());
+        for count in [1, 32, 128] {
+            for number in 0..count {
+                fs::write(root.join(format!("Film{number}.mkv")), b"video").unwrap();
+            }
+            if count == 32 {
+                fs::write(root.join("pOsTeR.Jpg"), b"art").unwrap();
+            } else if count == 128 {
+                fs::remove_file(root.join("pOsTeR.Jpg")).unwrap();
+            }
+            parse::ARTWORK_READS.set(0);
+            store.scan(&settings).unwrap();
+            assert_eq!(parse::ARTWORK_READS.get(), 1, "{count} films");
+            let items = store.snapshot().unwrap().1;
+            assert_eq!(items.len(), count);
+            assert!(
+                items
+                    .iter()
+                    .all(|row| row.poster.is_empty() == (count != 32))
+            );
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn named_season_sidecars_refresh_without_changing_series_identity() {
@@ -2548,11 +2692,78 @@ mod tests {
         fs::write(&gone, b"gone").unwrap();
         fs::remove_file(&gone).unwrap();
         assert!(
-            disk_file(&root, &gone, &Rules::default())
-                .unwrap()
-                .is_none()
+            disk_file(
+                &root,
+                &gone,
+                &Rules::default(),
+                &mut parse::ArtworkIndex::default()
+            )
+            .unwrap()
+            .is_none()
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remapped_completion_survives_a_scan_started_before_the_move() {
+        let dir = std::env::temp_dir().join(format!("arinn-remap-{}", Uuid::new_v4()));
+        let root = dir.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let settings = Settings {
+            roots: vec![root.clone()],
+            probe: false,
+            ..Settings::default()
+        };
+        let mut store = Store::open(&dir.join("library.sqlite3")).unwrap();
+        store.use_mount_tables(MountTables::default());
+        store.scan(&settings).unwrap();
+        let original = root.join("Original.mkv");
+        let moved = root.join("Moved.mkv");
+        fs::write(&original, b"video").unwrap();
+        let mut candidate = ImportCandidate {
+            source: arinn_protocol::production::EntityRef {
+                provider_id: "downloads".into(),
+                capability: "download".into(),
+                local_id: "job".into(),
+            },
+            file_uri: uri::to_file_uri(&original).unwrap(),
+            completion_id: "output".into(),
+        };
+        let ids = store.import(std::slice::from_ref(&candidate)).unwrap();
+        store.set_progress(&ids[0], 12_000_000, -1, false).unwrap();
+        // Pause scan_shared exactly between discovery and commit.
+        let baseline = store.scan_baseline().unwrap();
+        let discovered = discover(&settings, &MountTables::default());
+        fs::rename(&original, &moved).unwrap();
+        candidate.file_uri = uri::to_file_uri(&moved).unwrap();
+        assert_eq!(store.import(std::slice::from_ref(&candidate)).unwrap(), ids);
+        store
+            .commit_discovered(&settings, discovered, &baseline)
+            .unwrap();
+        let source = store.launch(&ids[0]).unwrap();
+        assert_eq!(source.uri, candidate.file_uri);
+        assert_eq!(source.start_position_us, 12_000_000);
+        assert_eq!(store.snapshot().unwrap().1.len(), 1);
+
+        // The entire root can disappear during discovery and return before
+        // an import updates the same UUID under a new path.
+        let offline = dir.join("offline");
+        fs::rename(&root, &offline).unwrap();
+        let baseline = store.scan_baseline().unwrap();
+        let discovered = discover(&settings, &MountTables::default());
+        assert!(!discovered[0].readable);
+        fs::rename(&offline, &root).unwrap();
+        fs::rename(&moved, &original).unwrap();
+        candidate.file_uri = uri::to_file_uri(&original).unwrap();
+        assert_eq!(store.import(std::slice::from_ref(&candidate)).unwrap(), ids);
+        let states = store
+            .commit_discovered(&settings, discovered, &baseline)
+            .unwrap();
+        assert_eq!(states, [(root, true)]);
+        let source = store.launch(&ids[0]).unwrap();
+        assert_eq!(source.uri, candidate.file_uri);
+        assert_eq!(source.start_position_us, 12_000_000);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

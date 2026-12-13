@@ -19,6 +19,26 @@ the catalogue through the SDK's atomic additions replacement (ADR-0118,
 
 The library metadata and resume database is the provider's own state, not the core's. A stable item UUID is stored in its SQLite database; matching inode/size/mtime helps detect renames only inside an available root and is not a global ID. An unavailable mount makes the root unavailable; films are never marked deleted because of it. That covers a root that cannot be read. Since [ADR-0115](../adr/0115-unmounted-share-root-is-unavailable.md) it also covers an empty root whose nearest `/etc/fstab` mount point has nothing mounted on it, or between it and the root, by `/proc/self/mountinfo`, compared in canonical form. That is the empty mount point a `nofail` NAS entry leaves behind. A folder with files, or a folder no fstab entry covers, keeps the readable test, so a folder the user empties stays available. An import under an unavailable root is refused rather than filed under an outer root. `ImportCompleted` skips a candidate that a scan would not catalogue, such as subtitles or an NFO file next to an episode, and returns ids for the media files only; a batch with no media file returns no ids, which the daemon shows as `unsupported`. A media file that vanishes or becomes unreadable during the import fails the batch as `Unavailable`, so it is retried (spec §7.5, #598). The completion ledger keys on the download provider, the job id and the output id ([ADR-0067](../adr/0067-download-wire-contract.md)), so two jobs whose outputs share an id, such as the same relative path in two torrents, import two items (#599). A ledger from before #599, keyed on the output id alone, is dropped when the database opens; a repeated import still finds its item by path. The provider never mounts anything. Symlinks outside configured roots are not followed automatically. "Remove from library" hides the entry and never deletes the file.
 
+Within one root, a scan chooses one path for each inode, preferring the
+known path whose file fingerprint still matches. A second known path that
+now names the same file becomes unavailable and keeps its old history.
+When only the alias remains, scans and imports prefer a matching fingerprint
+in the same root over an unavailable row that used to occupy that path.
+This also applies after a remount or a changed download mapping.
+
+On a repeated completion the library validates the current file, configured
+root and containment before consulting the ledger. A hit must refer to an
+available item at that relative path in the same root. A changed mapping
+goes through normal catalogue matching and updates the ledger in the same
+transaction. A rename within a root can retain the item's UUID and resume.
+A different mapped item keeps its own playback history. A missing predecessor
+becomes unavailable at import time. A scan records paths and availability
+before discovery so it cannot revert a remap committed during probing.
+
+An absent non-video output, such as a subtitle, can be skipped when its
+nearest existing ancestor is inside the available configured root. A missing
+video still makes the batch retryable.
+
 **Settings and root availability** ([#551](https://github.com/LimeBeck/arinn/issues/551), [ADR-0065](../adr/0065-provider-settings-contract.md), [ADR-0071](../adr/0071-settings-editor-contract.md)). The provider exports `ProviderSettings1`, so Settings › Media edits its values. The schema has three settings:
 
 - `roots`, *Library folders*: a `path` with `directory` and `multiple`, at most 64, default empty;
@@ -32,6 +52,11 @@ Settings are still read once at start (ADR-0056), so `Apply` answers `Unsupporte
 The provider also lists `LibraryRoots1` and publishes every configured root exactly as written, with whether the last scan could read it. The same unreadable-root check marks the root's items unavailable. A text that is not a valid settings path, or that repeats one already listed, is not reported. The SDK announces a changed list only, so a rescan that finds the same state emits nothing. Settings that do not load report no roots. Paths are not logged.
 
 MVP metadata: title, year, season and episode from the file name and sidecar NFO; duration and languages from ffprobe when it is installed; local poster and fanart next to the video become asset ids. When data is missing: the file name, an empty artwork id and unknown fields — never an invented plot or year. NFO XML is parsed without external entities or network DTDs. A long item is completed by a short playback step into the final 90 seconds, or by confirmed EOF; a seek does not complete it. Online enrichment is not required for a usable MVP and may be added later through provider configuration. This fallback works with any folder and needs no API key.
+
+During a scan the library indexes artwork names once per directory. Film,
+episode and series lookups share the index until that scan commits. The
+next scan rereads names. Serving a specific asset still checks the current
+file and root independently.
 
 The library provider serves local poster and fanart bytes through `AssetProvider1`
 (ADR-0062). Only artwork ids belonging to available catalogue items in the current
@@ -58,7 +83,9 @@ This is an extra integration gate before the media UI: an overlay over video wit
 
 The MediaProvider base stays MPRIS-compatible. Rich features are separate typed interfaces with feature flags `MediaTracks1`, `MediaTimeline1` and `MediaOpen1` ([API review](../plugin-api/mvp-extensions.md), [wire contract](../adr/0054-media-and-library-wire-contract.md)). The MPRIS provider does not have to declare them. A missing feature is hidden or disabled in the UI, never a no-op.
 
-Library launch returns a content `EntityRef` and calls the selected `MediaOpen1` provider through daemon routing. The daemon forwards progress of library-linked sessions to `SetProgress` on first sight, on play/pause changes, on seeks over 2 s, every 5 s while playing and on stop; `ended` is sent only for the `ended` session state, a player-confirmed end of file ([ADR-0061](../adr/0061-playback-progress-forwarding.md), [ADR-0063](../adr/0063-ended-session-state.md)). The media session reports the same content ref. The library provider receives progress through a daemon subscription and writes resume every 5 s and on pause, seek, end and stop. Only the library is the persistent source of truth; mpv watch-later never becomes a second resume store for Arinn-managed sessions.
+Library launch returns a content `EntityRef` and calls the selected `MediaOpen1` provider through daemon routing. The daemon forwards positions on first sight, on play/pause changes, on seeks over 2 s, every 5 s while playing and on stop ([ADR-0061](../adr/0061-playback-progress-forwarding.md)). With [ADR-0149](../adr/0149-resume-position.md), the local library receives first observations, seeks and other samples without playback evidence through `LibraryResumePosition1.SetPosition`. This preserves the watched flag and saves the new position for Continue. The next ordinary playback step can complete the item even inside the credits.
+
+The daemon uses `LibraryResume1.SetProgress` for continuous playback and player-confirmed EOF ([ADR-0063](../adr/0063-ended-session-state.md)). Providers advertising only the original resume interface continue to receive all samples there. A failed `SetPosition` call is never retried as playback. Both paths update the same provider-owned resume store. Arinn-managed sessions do not use mpv watch-later as a second resume store.
 
 The daemon extrapolates a playing position only after the media watcher accepts
 a session read. A successful unchanged revision confirms the previous anchor

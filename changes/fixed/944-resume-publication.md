@@ -1,0 +1,1 @@
+- Delayed library updates no longer undo a restart or hide another title's position in Continue.

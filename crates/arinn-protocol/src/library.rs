@@ -17,6 +17,7 @@ use zbus::zvariant::{LE, OwnedObjectPath, Type, serialized::Context, to_bytes};
 pub const PROVIDER_INTERFACE: &str = "org.arinn.LibraryProvider1";
 pub const INTERFACE: &str = "org.arinn.Library1";
 pub const RESUME_INTERFACE: &str = "org.arinn.LibraryResume1";
+pub const RESUME_POSITION_INTERFACE: &str = "org.arinn.LibraryResumePosition1";
 pub const IMPORT_INTERFACE: &str = "org.arinn.LibraryImport1";
 pub const ROOTS_INTERFACE: &str = "org.arinn.LibraryRoots1";
 
@@ -24,6 +25,7 @@ pub const FEATURE_ADDITIONS: &str = "LibraryAdditions1";
 pub const MAX_ADDITIONS: usize = 64;
 
 pub const FEATURE_RESUME: &str = "LibraryResume1";
+pub const FEATURE_RESUME_POSITION: &str = "LibraryResumePosition1";
 pub const FEATURE_IMPORT: &str = "LibraryImport1";
 pub const FEATURE_ROOTS: &str = "LibraryRoots1";
 
@@ -708,6 +710,24 @@ pub mod resume {
     }
 }
 pub use resume::LibraryResumeProxy;
+
+/// Optional companion to LibraryResume1 for samples without evidence of playback.
+pub mod resume_position {
+    #[zbus::proxy(
+        interface = "org.arinn.LibraryResumePosition1",
+        default_path = "/org/arinn/Provider1"
+    )]
+    pub trait LibraryResumePosition {
+        fn set_position(
+            &self,
+            generation: &str,
+            content_id: &str,
+            position_us: i64,
+            duration_us: i64,
+        ) -> zbus::Result<()>;
+    }
+}
+pub use resume_position::LibraryResumePositionProxy;
 
 pub mod import {
     use super::ImportCandidate;

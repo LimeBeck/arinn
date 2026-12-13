@@ -72,14 +72,14 @@ The rules are defined by [ADR-0028](0028-documentation-governance.md). In short:
 | [0051](0051-address-and-search-entry.md) | Address and search entry for free browsing | Accepted | 0066, 0103 |
 | [0052](0052-browser-window-association.md) | Browser windows are linked to platform windows by focus agreement | Accepted | 0119 |
 | [0053](0053-release-and-label-workflows-on-the-runner.md) | Release and label workflows use the switchable runner | Accepted | — |
-| [0054](0054-media-and-library-wire-contract.md) | Media and library wire contract | Accepted | 0062, 0063, 0071 |
+| [0054](0054-media-and-library-wire-contract.md) | Media and library wire contract | Accepted | 0062, 0063, 0071, 0149 |
 | [0055](0055-launching-a-closed-browser.md) | Launching a closed browser before opening a URL | Accepted | — |
 | [0056](0056-local-library-scan-metadata-and-resume.md) | Local library scan, metadata and resume | Accepted | 0085, 0090, 0115 |
 | [0057](0057-mpv-ipc-and-process-scope.md) | mpv IPC, process scope and thumbnails | Accepted | 0083, 0127 |
 | [0058](0058-media-routing.md) | Daemon routing for media providers | Accepted | 0060, 0122 |
 | [0059](0059-application-icon-references.md) | Application icon references | Accepted | — |
 | [0060](0060-library-routing.md) | Daemon routing for library providers and library launch | Accepted | 0061 |
-| [0061](0061-playback-progress-forwarding.md) | Forwarding playback progress to the library | Accepted | 0063 |
+| [0061](0061-playback-progress-forwarding.md) | Forwarding playback progress to the library | Accepted | 0063, 0149 |
 | [0062](0062-asset-contract.md) | Fetching assets by id | Accepted | — |
 | [0063](0063-ended-session-state.md) | The `ended` session state | Accepted | — |
 | [0064](0064-provider-settings-in-config.md) | Provider settings in config.toml and their delivery | Accepted | — |
@@ -162,4 +162,5 @@ The rules are defined by [ADR-0028](0028-documentation-governance.md). In short:
 | [0145](0145-scoped-website-and-visual-pr-checks.md) | Scoped website and visual-fixture pull request checks | Proposed | — |
 | [0146](0146-restore-music-connections-from-locked-credential-storage.md) | Restore music connections from locked credential storage | Proposed | — |
 | [0147](0147-one-state-synchronization-model-on-every-boundary.md) | One state synchronization model on every boundary | Accepted | — |
+| [0149](0149-resume-position.md) | Separate a resume position from evidence of playback | Accepted | — |
 <!-- register:end -->

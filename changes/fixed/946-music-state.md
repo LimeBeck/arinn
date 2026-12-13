@@ -1,0 +1,1 @@
+- A music provider can register again while an earlier state read is stuck. Late replies no longer affect the new registration.

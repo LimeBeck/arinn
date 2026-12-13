@@ -162,4 +162,5 @@ The rules are defined by [ADR-0028](0028-documentation-governance.md). In short:
 | [0145](0145-scoped-website-and-visual-pr-checks.md) | Scoped website and visual-fixture pull request checks | Proposed | — |
 | [0146](0146-restore-music-connections-from-locked-credential-storage.md) | Restore music connections from locked credential storage | Proposed | — |
 | [0147](0147-one-state-synchronization-model-on-every-boundary.md) | One state synchronization model on every boundary | Accepted | — |
+| [0149](0149-resume-position.md) | Separate a resume position from evidence of playback | Accepted | — |
 <!-- register:end -->

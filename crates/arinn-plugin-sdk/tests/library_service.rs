@@ -7,13 +7,14 @@
 mod common;
 use arinn_plugin_sdk::runtime::{
     self, AssetHandler, LibraryExtensions, LibraryHandler, LibraryImportHandler, LibraryMetadata,
-    LibraryResumeHandler, LibraryService,
+    LibraryResumeHandler, LibraryResumePositionHandler, LibraryService,
 };
 use arinn_protocol::{
     assets::{Asset, AssetProviderProxy},
     library::{
         Addition, Collection, ImportCandidate, Item, LibraryAdditionsProxy, LibraryImportProxy,
-        LibraryProviderProxy, LibraryResumeProxy, LibraryRootsProxy, RootState,
+        LibraryProviderProxy, LibraryResumePositionProxy, LibraryResumeProxy, LibraryRootsProxy,
+        RootState,
     },
     media::PlaybackSource,
     production::{self, EntityRef, Registration, RegistrationReply},
@@ -71,6 +72,21 @@ impl LibraryResumeHandler for Resume {
         Box::pin(async { Ok(()) })
     }
 }
+impl LibraryResumePositionHandler for Resume {
+    fn set_position(
+        &self,
+        id: String,
+        position_us: i64,
+        duration_us: i64,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ErrorCode>> + Send + '_>> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("position:{id}:{position_us}:{duration_us}"));
+        Box::pin(async { Ok(()) })
+    }
+}
+
 #[derive(Clone, Default)]
 struct Import(Arc<Mutex<usize>>);
 impl LibraryImportHandler for Import {
@@ -191,7 +207,7 @@ async fn scenario() {
     let resume = Resume::default();
     let import = Import::default();
     let extensions = LibraryExtensions::default()
-        .resume(resume.clone())
+        .resume_with_position(resume.clone())
         .import(import.clone())
         .assets(Posters)
         .roots()
@@ -244,6 +260,7 @@ async fn scenario() {
         proxy.features().await.unwrap(),
         vec![
             "LibraryResume1".to_string(),
+            "LibraryResumePosition1".to_string(),
             "LibraryImport1".to_string(),
             "AssetProvider1".to_string(),
             "LibraryDescriptions1".to_string(),
@@ -508,6 +525,44 @@ async fn scenario() {
         "org.arinn.Error1.NotFound"
     );
 
+    let positions = LibraryResumePositionProxy::builder(&server)
+        .destination(destination.clone())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let generation = context.generation.as_str();
+    for (stamp, id, position, duration, error) in [
+        ("stale", "film-1", 10, -1, "Conflict"),
+        (generation, "missing", 10, -1, "NotFound"),
+        (generation, "", 10, -1, "InvalidArgument"),
+        (generation, "film-1", -1, -1, "InvalidArgument"),
+        (generation, "film-1", 11, 10, "InvalidArgument"),
+    ] {
+        assert_eq!(
+            error_name(positions.set_position(stamp, id, position, duration).await),
+            format!("org.arinn.Error1.{error}")
+        );
+    }
+    let outsider = bus.connection().await;
+    let denied = LibraryResumePositionProxy::builder(&outsider)
+        .destination(destination.clone())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    assert_eq!(
+        error_name(denied.set_position(generation, "film-1", 10, -1).await),
+        "org.arinn.Error1.PermissionDenied"
+    );
+    positions
+        .set_position(generation, "film-1", 215_000_000, 300_000_000)
+        .await
+        .unwrap();
+    assert_eq!(
+        *resume.0.lock().unwrap(),
+        ["position:film-1:215000000:300000000"]
+    );
     let resumes = LibraryResumeProxy::builder(&server)
         .destination(destination.clone())
         .unwrap()
@@ -705,6 +760,10 @@ async fn scenario() {
     for (interface, file) in [
         ("org.arinn.LibraryProvider1", "library-provider1.xml"),
         ("org.arinn.LibraryResume1", "library-resume1.xml"),
+        (
+            "org.arinn.LibraryResumePosition1",
+            "library-resume-position1.xml",
+        ),
         ("org.arinn.LibraryImport1", "library-import1.xml"),
         ("org.arinn.LibraryRoots1", "library-roots1.xml"),
         ("org.arinn.LibraryAdditions1", "library-additions1.xml"),

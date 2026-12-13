@@ -35,6 +35,7 @@ capability, but **has not been released as a stable Plugin API**. Requirements:
 | `org.arinn.Library1` | Daemon-owned provider path of a `library` provider; [library1.xml](library1.xml). Exported by the daemon ([ADR-0060](../adr/0060-library-routing.md)) |
 | `org.arinn.LibraryProvider1` | Provider unique bus owner, `/org/arinn/Provider1`; [library-provider1.xml](library-provider1.xml) |
 | `org.arinn.LibraryResume1` | Optional provider interface; [library-resume1.xml](library-resume1.xml) |
+| `org.arinn.LibraryResumePosition1` | Optional companion to `LibraryResume1` · [library-resume-position1.xml](library-resume-position1.xml) |
 | `org.arinn.LibraryImport1` | Optional provider interface; [library-import1.xml](library-import1.xml) |
 | `org.arinn.LibraryRoots1` | Optional provider interface; [library-roots1.xml](library-roots1.xml) ([ADR-0071](../adr/0071-settings-editor-contract.md)). The daemon serves it to the shell as `Library1.GetRoots` |
 | `org.arinn.DownloadProvider1` | Provider unique bus owner, `/org/arinn/Provider1`; [download-provider1.xml](download-provider1.xml) ([ADR-0067](../adr/0067-download-wire-contract.md)) |
@@ -110,6 +111,14 @@ are in [ADR-0054](../adr/0054-media-and-library-wire-contract.md). `Media1` and
 - `LibraryResume1` and `LibraryImport1` are optional. `SetProgress` and
   `ImportCompleted` are daemon-to-provider methods. Resume revisions do not
   bump the catalogue revision.
+- A provider can enable `LibraryResumePosition1` together with `LibraryResume1`
+  using `LibraryExtensions::resume_with_position`. Only the registered daemon
+  may call `SetPosition(generation, content_id, position_us, duration_us)`.
+  The same validation and units apply as for `SetProgress`. Save the position
+  and publish it through the existing resume snapshot. Preserve completion
+  even inside the credits window. Use `SetProgress` for playback and confirmed
+  EOF. Providers that omit the extension keep the original calls
+  ([ADR-0149](../adr/0149-resume-position.md)).
 - Asset ids (session `artwork`, thumbnails, item `poster` and `fanart`) are
   fetched with the optional `AssetProvider1.GetAsset(generation, id) → (mime,
   bytes)`, which the provider lists as `AssetProvider1` in `Features`. The

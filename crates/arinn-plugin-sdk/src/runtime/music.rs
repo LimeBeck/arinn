@@ -116,6 +116,9 @@ const STATE_LIMIT: Duration = Duration::from_secs(3);
 /// Retained snapshot and cached page data across all leases.
 const RETAINED: usize = 16 * 1024 * 1024;
 struct MusicData {
+    /// Serialize reads only within one registration. Replacing this gate
+    /// invalidates both queued reads and a result still in flight.
+    reads: Arc<Mutex<()>>,
     owner: String,
     generation: String,
     leases: HashMap<String, Lease>,
@@ -145,6 +148,7 @@ impl MusicData {
         (state, changed)
     }
     fn forget_state(&mut self) {
+        self.reads = Arc::default();
         self.revision = 0;
         self.anchor = None;
         self.latest = None;
@@ -155,9 +159,6 @@ pub struct MusicService {
     handler: Arc<dyn MusicHandler>,
     data: Arc<Mutex<MusicData>>,
     serial: Arc<Mutex<()>>,
-    /// Orders state reads with their commits, so an older read never
-    /// publishes after a newer one.
-    publish: Arc<Mutex<()>>,
     changes: Arc<tokio::sync::Notify>,
     initial_pages: Arc<tokio::sync::Semaphore>,
     command_slots: Arc<tokio::sync::Semaphore>,
@@ -170,6 +171,7 @@ impl MusicService {
         let service = Self {
             handler: Arc::new(handler),
             data: Arc::new(Mutex::new(MusicData {
+                reads: Arc::default(),
                 owner: String::new(),
                 generation: String::new(),
                 leases: HashMap::new(),
@@ -179,7 +181,6 @@ impl MusicService {
                 latest: None,
             })),
             serial: Arc::new(Mutex::new(())),
-            publish: Arc::new(Mutex::new(())),
             changes: Arc::new(tokio::sync::Notify::new()),
             initial_pages: Arc::new(tokio::sync::Semaphore::new(2)),
             command_slots: Arc::new(tokio::sync::Semaphore::new(32)),
@@ -197,13 +198,27 @@ impl MusicService {
     /// fails publishes `fallback` when given. A changed state gets a new
     /// revision and, when `signal` is set, a `StateChanged`.
     async fn refresh(&self, fallback: Option<State>, signal: bool) -> Result<State, ErrorCode> {
-        let _publish = self.publish.lock().await;
-        let read = async {
+        let reads = {
+            let d = self.data.lock().await;
+            if d.generation.is_empty() {
+                return Err(ErrorCode::Unavailable);
+            }
+            d.reads.clone()
+        };
+        let deadline = tokio::time::Instant::now() + STATE_LIMIT;
+        let _read = tokio::time::timeout_at(deadline, reads.lock())
+            .await
+            .map_err(|_| ErrorCode::Unavailable)?;
+        if !Arc::ptr_eq(&reads, &self.data.lock().await.reads) {
+            return Err(ErrorCode::Unavailable);
+        }
+        let read = tokio::time::timeout_at(deadline, async {
             let state = self.handler.state().await?;
             state.validate()?;
             Ok(state)
-        }
-        .await;
+        })
+        .await
+        .unwrap_or(Err(ErrorCode::Unavailable));
         let mut state = match (read, fallback) {
             (Ok(state), _) | (Err(_), Some(state)) => state,
             (Err(error), None) => return Err(error),
@@ -212,19 +227,14 @@ impl MusicService {
             state.position_at_us = monotonic_us();
             state.position_rate = if state.playback == "playing" { 1000 } else { 0 };
         }
-        let (state, update) = {
-            let mut d = self.data.lock().await;
-            if d.generation.is_empty() {
-                return Err(ErrorCode::Unavailable);
-            }
-            let (state, changed) = d.commit(state);
-            (
-                state,
-                (changed && signal).then(|| (d.generation.clone(), d.revision)),
-            )
-        };
-        if let Some(update) = update {
-            self.updates.send_replace(update);
+        let mut d = self.data.lock().await;
+        if !Arc::ptr_eq(&reads, &d.reads) {
+            return Err(ErrorCode::Unavailable);
+        }
+        let (state, changed) = d.commit(state);
+        if changed && signal {
+            self.updates
+                .send_replace((d.generation.clone(), d.revision));
         }
         Ok(state)
     }
@@ -526,14 +536,15 @@ impl Endpoint for MusicService {
     }
     async fn clear(&self) {
         let _serial = self.serial.lock().await;
+        {
+            let mut d = self.data.lock().await;
+            d.generation.clear();
+            d.owner.clear();
+            d.leases.clear();
+            d.commands.clear();
+            d.forget_state();
+        }
         let _ = tokio::time::timeout(RESET_LIMIT, self.handler.reset()).await;
-        let _publish = self.publish.lock().await;
-        let mut d = self.data.lock().await;
-        d.generation.clear();
-        d.owner.clear();
-        d.leases.clear();
-        d.commands.clear();
-        d.forget_state();
     }
     async fn daemon_owner(&self) -> String {
         self.data.lock().await.owner.clone()
@@ -550,12 +561,11 @@ impl Endpoint for MusicService {
     async fn install(&self, generation: &str) -> Result<(), ErrorCode> {
         validation::id(generation)?;
         {
-            let _publish = self.publish.lock().await;
             let mut d = self.data.lock().await;
             d.generation = generation.into();
             d.forget_state();
         }
-        let _ = tokio::time::timeout(STATE_LIMIT, self.refresh(None, false)).await;
+        let _ = self.refresh(None, false).await;
         Ok(())
     }
     async fn emit(&self, c: &zbus::Connection, g: &str, r: u64) -> zbus::Result<()> {
@@ -607,6 +617,126 @@ mod tests {
             Box::pin(async {})
         }
     }
+    #[derive(Clone, Default)]
+    struct Stalled {
+        block: Arc<AtomicBool>,
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+    impl MusicHandler for Stalled {
+        fn state(&self) -> Pin<Box<dyn Future<Output = Result<State, ErrorCode>> + Send + '_>> {
+            Box::pin(async {
+                if self.block.swap(false, Ordering::AcqRel) {
+                    self.entered.notify_one();
+                    self.release.notified().await;
+                    return Ok(playing(1_000_000, 1_000_000));
+                }
+                Ok(State::default())
+            })
+        }
+        fn catalogue(
+            &self,
+            query: Query,
+        ) -> Pin<Box<dyn Future<Output = Result<MusicCatalogue, ErrorCode>> + Send + '_>> {
+            Catalogue.catalogue(query)
+        }
+        fn command(
+            &self,
+            command: Command,
+        ) -> Pin<Box<dyn Future<Output = Result<State, ErrorCode>> + Send + '_>> {
+            Catalogue.command(command)
+        }
+        fn reset(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            Box::pin(async {})
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stalled_read_cannot_block_replacement_or_publish_to_the_new_generation() {
+        let handler = Stalled::default();
+        let service = MusicService::new(handler.clone());
+        service.install("old").await.unwrap();
+        let changes = service.updates.subscribe();
+        handler.block.store(true, Ordering::Release);
+        let old = service.clone();
+        let pending = tokio::spawn(async move { old.refresh(None, true).await });
+        tokio::time::timeout(Duration::from_secs(1), handler.entered.notified())
+            .await
+            .unwrap();
+        let mut queued = std::pin::pin!(service.refresh(None, true));
+        tokio::select! {
+            biased;
+            _ = &mut queued => panic!("second read overtook the first"),
+            _ = std::future::ready(()) => {}
+        }
+        tokio::time::timeout(Duration::from_secs(1), async {
+            service.clear().await;
+            service.install("new").await.unwrap();
+        })
+        .await
+        .expect("a stalled read delayed re-registration");
+        assert_eq!(service.refresh(None, true).await.unwrap().revision, 1);
+        handler.release.notify_one();
+        assert!(matches!(
+            pending.await.unwrap(),
+            Err(ErrorCode::Unavailable)
+        ));
+        assert!(matches!(queued.await, Err(ErrorCode::Unavailable)));
+        let data = service.data.lock().await;
+        assert_eq!(data.generation, "new");
+        assert_eq!(data.revision, 1);
+        assert_eq!(
+            data.latest.as_ref().unwrap().playback,
+            State::default().playback
+        );
+        assert!(!changes.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn concurrent_successful_reads_publish_in_order() {
+        let handler = Stalled::default();
+        let service = MusicService::new(handler.clone());
+        service.install("g").await.unwrap();
+        handler.block.store(true, Ordering::Release);
+        let older = service.clone();
+        let first = tokio::spawn(async move { older.refresh(None, true).await });
+        tokio::time::timeout(Duration::from_secs(1), handler.entered.notified())
+            .await
+            .unwrap();
+        let mut queued = std::pin::pin!(service.refresh(None, true));
+        tokio::select! {
+            biased;
+            _ = &mut queued => panic!("second read overtook the first"),
+            _ = std::future::ready(()) => {}
+        }
+        handler.release.notify_one();
+        assert_eq!(first.await.unwrap().unwrap().revision, 2);
+        assert_eq!(queued.await.unwrap().revision, 3);
+        assert_eq!(*service.updates.borrow(), ("g".to_owned(), 3));
+    }
+
+    #[tokio::test]
+    async fn a_stalled_read_expires_without_replacing_the_anchor() {
+        let handler = Stalled::default();
+        let service = MusicService::new(handler.clone());
+        service.install("g").await.unwrap();
+        let changes = service.updates.subscribe();
+        let first = service.data.lock().await.anchor.clone();
+        handler.block.store(true, Ordering::Release);
+        let result = tokio::time::timeout(
+            STATE_LIMIT + Duration::from_secs(1),
+            service.refresh(None, true),
+        )
+        .await;
+        assert!(matches!(
+            result.expect("read did not expire"),
+            Err(ErrorCode::Unavailable)
+        ));
+        assert!(service.data.lock().await.anchor == first);
+        assert_eq!(service.refresh(None, true).await.unwrap().revision, 1);
+        assert!(!changes.has_changed().unwrap());
+    }
+
     fn query(token: &str) -> Query {
         Query {
             facet: "tracks".into(),

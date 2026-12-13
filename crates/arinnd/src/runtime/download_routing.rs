@@ -206,6 +206,53 @@ fn import_batches(
 
 impl Core {
     pub(super) async fn watch_downloads(&self, id: String, owner: String, generation: String) {
+        // One worker and one pending wakeup for this registration. Slow
+        // imports cannot stall the snapshot stream or build up a task per tick.
+        let (refresh_imports, mut requests) = tokio::sync::mpsc::channel(1);
+        let imports = async {
+            while requests.recv().await.is_some() {
+                let mut changed = false;
+                if let Err(error) = self
+                    .refresh_download_imports(&id, &owner, &generation)
+                    .await
+                {
+                    let mut state = self.state.lock().await;
+                    let Some(p) = state
+                        .providers
+                        .get_mut(&id)
+                        .filter(|p| p.owner == owner && p.info.generation == generation)
+                    else {
+                        return;
+                    };
+                    let before = observed(&p.info);
+                    failed(&mut p.info, error);
+                    changed = observed(&p.info) != before;
+                }
+                if self.publish_downloads(&id, &owner, &generation).await || changed {
+                    self.changed().await;
+                }
+            }
+        };
+        // Let a checkpoint already on a blocking thread finish under the
+        // import lock when the snapshot stream closes.
+        tokio::join!(
+            self.watch_queue_snapshots(
+                id.clone(),
+                owner.clone(),
+                generation.clone(),
+                refresh_imports
+            ),
+            imports,
+        );
+    }
+
+    async fn watch_queue_snapshots(
+        &self,
+        id: String,
+        owner: String,
+        generation: String,
+        refresh_imports: tokio::sync::mpsc::Sender<()>,
+    ) {
         let Ok(proxy) = DownloadProviderProxy::builder(&self.connection)
             .destination(owner.as_str())
             .unwrap()
@@ -281,20 +328,10 @@ impl Core {
             drop(downloads);
             drop(state);
             if ready {
-                if let Err(error) = self
-                    .refresh_download_imports(&id, &owner, &generation)
-                    .await
-                {
-                    let mut state = self.state.lock().await;
-                    if let Some(p) = state
-                        .providers
-                        .get_mut(&id)
-                        .filter(|p| p.owner == owner && p.info.generation == generation)
-                    {
-                        failed(&mut p.info, error);
-                    }
-                }
+                // Make the queue visible before any checkpoint or library call.
                 self.publish_downloads(&id, &owner, &generation).await;
+                // A queued wakeup will read the latest jobs, including this update.
+                let _ = refresh_imports.try_send(());
             }
             // Every tick re-reads the provider; only a provider entry that
             // changed is worth a ProvidersChanged (#442).
@@ -318,14 +355,14 @@ impl Core {
             .get(id)
             .is_some_and(|p| p.owner == owner && p.info.generation == generation)
     }
-    async fn publish_downloads(&self, id: &str, owner: &str, generation: &str) {
+    async fn publish_downloads(&self, id: &str, owner: &str, generation: &str) -> bool {
         let mut state = self.state.lock().await;
         let Some(p) = state
             .providers
             .get_mut(id)
             .filter(|p| p.owner == owner && p.info.generation == generation)
         else {
-            return;
+            return false;
         };
         let mut downloads = self.downloads.lock().await;
         let d = downloads.entry(id.to_owned()).or_default();
@@ -347,8 +384,9 @@ impl Core {
         }) {
             Ok(revision) => revision,
             Err(error) => {
+                let before = observed(&p.info);
                 failed(&mut p.info, error);
-                return;
+                return observed(&p.info) != before;
             }
         };
         d.rows = rows;
@@ -361,6 +399,7 @@ impl Core {
         if changed && let Ok(emitter) = SignalEmitter::new(&self.connection, production::PATH) {
             let _ = Daemon::state_changed(&emitter, id, "download", generation, revision).await;
         }
+        changed
     }
     async fn import_library(&self, pinned: &str) -> Result<(String, String, String), ErrorCode> {
         let config = self.paths.config.clone();
@@ -416,6 +455,35 @@ impl Core {
         .await
         .map_err(|_| ErrorCode::Internal)?
     }
+    // Check the job itself on a newer queue revision. Other downloads can
+    // change every second while an unchanged import is still in flight.
+    async fn import_current(
+        &self,
+        id: &str,
+        owner: &str,
+        generation: &str,
+        revision: u64,
+        job: &Job,
+    ) -> Result<bool, ErrorCode> {
+        let state = self.state.lock().await;
+        let provider = state
+            .providers
+            .get(id)
+            .filter(|p| p.owner == owner && p.info.generation == generation)
+            .ok_or(ErrorCode::Conflict)?;
+        if provider.info.backend_state == "unavailable" {
+            return Ok(false);
+        }
+        let downloads = self.downloads.lock().await;
+        let d = downloads.get(id).ok_or(ErrorCode::Conflict)?;
+        Ok(d.source_revision == revision
+            || d.jobs.iter().any(|candidate| {
+                candidate.id == job.id
+                    && candidate.state == download::STATE_COMPLETED
+                    && fingerprint(candidate) == fingerprint(job)
+            }))
+    }
+
     async fn refresh_download_imports(
         &self,
         id: &str,
@@ -424,7 +492,7 @@ impl Core {
     ) -> Result<(), ErrorCode> {
         // Generation watchers cannot race checkpoints, including across re-registration.
         let _serial = self.download_import_lock.lock().await;
-        let (jobs, backend, due) = {
+        let (jobs, backend, due, revision) = {
             let mut state = self.state.lock().await;
             let p = state
                 .providers
@@ -437,7 +505,12 @@ impl Core {
             if due {
                 d.next_import = Some(Instant::now() + IMPORT_RETRY);
             }
-            (d.jobs.clone(), p.info.backend_state.clone(), due)
+            (
+                d.jobs.clone(),
+                p.info.backend_state.clone(),
+                due,
+                d.source_revision,
+            )
         };
         let (directory, provider, retained) = (
             self.paths.state.clone(),
@@ -470,14 +543,13 @@ impl Core {
                 .imports = records.clone();
         }
         // Publish pending separately from completion; download success is not import success.
-        self.publish_downloads(id, owner, generation).await;
+        if self.publish_downloads(id, owner, generation).await {
+            self.changed().await;
+        }
         if !due || backend == "unavailable" {
             return Ok(());
         }
         for job in jobs.iter().filter(|j| j.state == download::STATE_COMPLETED) {
-            if !self.download_current(id, owner, generation).await {
-                return Err(ErrorCode::Conflict);
-            }
             let hash = fingerprint(job);
             let previous = records.get(&job.id);
             if previous.is_some_and(|r| {
@@ -516,6 +588,12 @@ impl Core {
             } else if let Ok((library_id, library_owner, library_generation)) =
                 self.import_library(&record.library).await
             {
+                if !self
+                    .import_current(id, owner, generation, revision, job)
+                    .await?
+                {
+                    continue;
+                }
                 record.library = library_id.clone();
                 // Checkpoint before sending: a crash or timeout replays the SAME library ledger keys.
                 self.save_import(id, &job.id, &record).await?;
@@ -528,6 +606,12 @@ impl Core {
                         .map_err(|_| ErrorCode::Unavailable)?;
                     let mut ids = HashSet::new();
                     for chunk in import_batches(&library_generation, &candidates)? {
+                        if !self
+                            .import_current(id, owner, generation, revision, job)
+                            .await?
+                        {
+                            return Err(ErrorCode::Conflict);
+                        }
                         let imported = proxy
                             .import_completed(&library_generation, chunk)
                             .await
@@ -543,18 +627,6 @@ impl Core {
                             return Err(ErrorCode::InvalidArgument);
                         }
                     }
-                    let valid = self
-                        .state
-                        .lock()
-                        .await
-                        .providers
-                        .get(&library_id)
-                        .is_some_and(|p| {
-                            p.owner == library_owner && p.info.generation == library_generation
-                        });
-                    if !valid {
-                        return Err(ErrorCode::Conflict);
-                    }
                     let mut ids: Vec<_> = ids.into_iter().collect();
                     ids.sort();
                     Ok(ids
@@ -566,10 +638,17 @@ impl Core {
                         })
                         .collect::<Vec<_>>())
                 };
-                match tokio::time::timeout(Duration::from_secs(30), result)
+                let result = tokio::time::timeout(Duration::from_secs(30), result)
                     .await
-                    .unwrap_or(Err(ErrorCode::Timeout))
+                    .unwrap_or(Err(ErrorCode::Timeout));
+                // A stale Unsupported reply is as unsafe to persist as stale references.
+                if !self
+                    .download_current(&library_id, &library_owner, &library_generation)
+                    .await
                 {
+                    continue;
+                }
+                match result {
                     Ok(refs) => {
                         record.state = if refs.is_empty() {
                             download::IMPORT_UNSUPPORTED
@@ -585,8 +664,11 @@ impl Core {
                     Err(_) => {} // Keep pending; bounded retry is safe through the library's completion ledger.
                 }
             }
-            if !self.download_current(id, owner, generation).await {
-                return Err(ErrorCode::Conflict);
+            if !self
+                .import_current(id, owner, generation, revision, job)
+                .await?
+            {
+                continue;
             }
             self.save_import(id, &job.id, &record).await?;
             records.insert(job.id.clone(), record);

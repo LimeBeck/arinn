@@ -245,9 +245,13 @@ The shell distinguishes `none` (not completed), `pending` (waiting for import),
 Unsupported reply), and `unavailable` (no mapped outputs). Pending attempts are
 throttled to at most one pass per five seconds per download provider. Checkpoints
 are pruned only against a complete snapshot with backend `available`, never an
-unavailable or degraded snapshot. Import and snapshot work runs asynchronously;
-SQLite work runs on blocking workers. Provider generations are checked before and
-after import work, and imports are serialized across generation watchers.
+unavailable or degraded snapshot. Each watcher publishes the current queue
+before requesting import work. One worker per registration processes the
+latest queue with at most one pending request. The import lock still serializes
+checkpoints across generations. SQLite work runs on blocking workers.
+Before sending a batch or committing its result, the daemon checks that a
+newer queue still contains the completed job with the same output mapping.
+Replies from a replaced library cannot make a pending import terminal.
 
 Verification is in `runtime/download_tests.rs` (private buses, synthetic providers)
 and the storage migration tests. It covers duplicates, restart after an ambiguous

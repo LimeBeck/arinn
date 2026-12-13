@@ -1,0 +1,1 @@
+- The download queue continues to update during slow library imports. Late replies for a replaced provider or a remapped output no longer determine import status.

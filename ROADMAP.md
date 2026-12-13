@@ -69,20 +69,24 @@ step 3a). New music features remain on hold through step 3c under ADR-0147.
 
 ### Regression work proposed after the master review
 
-These are follow-up tests and fixes to evaluate. The existing acceptance criteria
-and phase statuses still apply.
+State synchronization has priority. The following results are on
+[master at `bb607ab3`](https://github.com/LimeBeck/arinn/tree/bb607ab33f1b62bbe59262554b7164b0c7dd2620).
+Phase statuses and acceptance criteria are unchanged.
 
-| Area | Regression to cover | Proposed next step |
-| --- | --- | --- |
-| Playback | A failed `GetSessions` read can advance resume progress to completion. Seeking into the credits while paused can mark a title watched. | Test both paths with a controlled clock and base completion on confirmed playback. |
-| Browser | A late tab snapshot can replace a newer one after reconnect. A second typed search can focus an old page on the same origin. | Reject stale replies across connections and within one connection. Confirm the intended reuse rule for typed requests separately from shortcuts. |
-| Music SDK | A stalled state read can block clearing or re-registering a handler. | Test replacement while a read is pending and keep handler callbacks outside the registry lock. |
-| Import | Remapping a source can leave a stale file reference. A missing subtitle can roll back a valid video. Two hard links can yield duplicate entries. | Test each case on a temporary filesystem. Revalidate the destination, isolate optional sidecar failures and check file identity. |
-| Library | Poster lookup repeatedly scans the same directory for each video. | Index artwork once per directory and count directory reads as the collection grows. |
+| Merged work | Regression coverage |
+| --- | --- |
+| [Media reads #942](https://github.com/LimeBeck/arinn/pull/954) | A failed read or rejected revision breaks tracking continuity. A cached session cannot advance Continue during an outage or invent a stop on recovery. |
+| [Resume publication #944](https://github.com/LimeBeck/arinn/pull/957) | A delayed write cannot undo a restart or drop another film's saved position from the published snapshot. |
+| [Position-only writes #955](https://github.com/LimeBeck/arinn/pull/956) | The optional [resume extension](docs/adr/0149-resume-position.md) can preserve a seek target without changing completion. Daemon and library adoption are tracked separately in #943. |
 
-Three risks still need verification. Check the order of concurrent resume updates,
-measure download refresh latency during a long import and count synchronous
-configuration reads while typing.
+| Area | Follow-up tasks and verification |
+| --- | --- |
+| Playback | [#943](https://github.com/LimeBeck/arinn/issues/943) keeps a paused seek into the credits resumable after reopening the library. Playback and confirmed EOF must still complete the item. |
+| Browser | [#945](https://github.com/LimeBeck/arinn/issues/945) checks out-of-order snapshots and reconnection. [#953](https://github.com/LimeBeck/arinn/issues/953) measures configuration reads while typing. The owner decides how typed requests reuse windows in [#951](https://github.com/LimeBeck/arinn/issues/951). |
+| Music SDK | [#946](https://github.com/LimeBeck/arinn/issues/946) bounds stalled reads and checks that replacing a registration excludes late results. |
+| Downloads | [#950](https://github.com/LimeBeck/arinn/issues/950) checks whether a blocked import delays queue updates or affects a replacement registration. |
+| Library import | Revalidate [remapped outputs #947](https://github.com/LimeBeck/arinn/issues/947), tolerate [missing sidecars #948](https://github.com/LimeBeck/arinn/issues/948) and preserve [hard-link identity #949](https://github.com/LimeBeck/arinn/issues/949) across rescans. |
+| Artwork | [#952](https://github.com/LimeBeck/arinn/issues/952) counts directory reads as the collection grows and checks poster changes on rescan. |
 
 ## Parallel UI work alongside Phase 1
 

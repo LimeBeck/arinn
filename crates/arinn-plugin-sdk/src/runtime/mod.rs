@@ -496,6 +496,14 @@ pub enum TabAction {
 /// Executes browser commands after the SDK has checked the caller, the
 /// generation, the backend state and the tab ID or URL.
 pub trait BrowserHandler: Send + Sync + 'static {
+    /// Navigate explicit input even when its origin is already open.
+    /// A shortcut's focus-only action cannot satisfy this request.
+    fn navigate(
+        &self,
+        _url: String,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ErrorCode>> + Send + '_>> {
+        Box::pin(async { Err(ErrorCode::Unsupported) })
+    }
     fn reset_temporary(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async {})
     }
@@ -630,7 +638,7 @@ impl BrowserService {
     async fn ready(&self, generation: &str, header: &Header<'_>) -> production::Result<()> {
         self.authorized(header).await?;
         let data = self.data.lock().await;
-        if data.generation != generation {
+        if data.snapshots.is_none() || data.generation != generation {
             return Err(ErrorCode::Conflict.into());
         }
         if data.backend == "unavailable" {
@@ -687,6 +695,16 @@ impl BrowserService {
         web::open_url(url)?;
         self.ready(generation, &h).await?;
         self.handler.open(url.into()).await.map_err(Into::into)
+    }
+    async fn navigate_url(
+        &self,
+        generation: &str,
+        url: &str,
+        #[zbus(header)] h: Header<'_>,
+    ) -> production::Result<()> {
+        web::open_url(url)?;
+        self.ready(generation, &h).await?;
+        self.handler.navigate(url.into()).await.map_err(Into::into)
     }
     async fn open_temporary_url(
         &self,
@@ -897,6 +915,14 @@ mod unchanged_revision_tests {
         service.replace(vec![], vec![]).await.unwrap();
         service.replace(vec![], vec![]).await.unwrap();
         assert_eq!(sent(&mut updates), None);
+    }
+
+    #[tokio::test]
+    async fn legacy_browser_cannot_acknowledge_navigation_as_a_shortcut() {
+        assert_eq!(
+            Idle.navigate("https://example.invalid/second".into()).await,
+            Err(ErrorCode::Unsupported)
+        );
     }
 
     #[tokio::test]

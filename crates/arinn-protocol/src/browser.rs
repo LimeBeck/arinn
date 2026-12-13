@@ -146,9 +146,11 @@ pub fn validate_entries(windows: &[BrowserWindow], tabs: &[Tab]) -> Result<(), E
 /// `org.arinn.BrowserProvider1`, exported by a `browser` provider at
 /// `/org/arinn/Provider1` next to its registration. Only the daemon calls it.
 ///
-/// `OpenUrl` opens an `http`/`https` URL ([`crate::web::open_url`]) in a new
-/// tab of the provider's default connection; `ActivateTab` selects the tab and
-/// focuses its browser window; `CloseTab` closes it. All return when the
+/// `OpenUrl` focuses a matching managed window for a shortcut. `NavigateUrl`
+/// directs its active tab to the resolved address or search result instead.
+/// Both create a managed window if needed and require [`crate::web::open_url`].
+/// `ActivateTab` selects the tab and focuses its window. `CloseTab` closes it.
+/// All return when the
 /// browser acknowledged the command, or fail with `Unavailable` (no browser
 /// connection), `NotFound`, `Conflict` (stale generation) or `Timeout`.
 /// Compositor activation of the window is a separate PlatformWindows1 action.
@@ -162,6 +164,7 @@ pub mod provider {
         fn get_tabs(&self, token: &str) -> zbus::Result<(TabPage,)>;
         fn backend_state(&self) -> zbus::Result<String>;
         fn open_url(&self, generation: &str, url: &str) -> zbus::Result<()>;
+        fn navigate_url(&self, generation: &str, url: &str) -> zbus::Result<()>;
         fn open_temporary_url(
             &self,
             generation: &str,

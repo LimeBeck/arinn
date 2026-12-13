@@ -809,7 +809,7 @@ pub use download::{
 };
 pub use library::{
     LibraryExtensions, LibraryHandler, LibraryImportHandler, LibraryMetadata, LibraryResumeHandler,
-    LibraryService, run_library, run_library_on,
+    LibraryResumePositionHandler, LibraryService, run_library, run_library_on,
 };
 pub use localization::{TextSnapshot, TextsHandler, serve_texts};
 pub use media::{

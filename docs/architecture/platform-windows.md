@@ -134,14 +134,15 @@ because a timed-out side effect can already have happened.
 
 `Close` success means the platform accepted/dispatched the graceful close request,
 not that the window or application exited: a save dialog may keep it open.
-`Activate` success means dispatch to the specified window, not proof it gained
-focus; use later inventory to observe foreground state. ADR-0147 changes this to
-success only when the window is observed active, otherwise `Timeout`. A target
+`Activate` success means the platform observed the specified window active
+([ADR-0147](../adr/0147-one-state-synchronization-model-on-every-boundary.md)).
+If it is not observed active within 2 seconds, the operation fails with
+`Timeout`, and a window that disappears meanwhile gives `NotFound`. A target
 that is already active counts as observed at once, and the wait for activation
-starts before the request is dispatched, so no event is missed. The
-contract here changes together with the adapters in step 6 of the
-[state synchronization plan](state-synchronization.md). A supported request may
-still fail with `PermissionDenied`, `Unavailable` or another normalized error.
+starts before the request is dispatched, so no event is missed. The adapters
+implement this ([ADR-0148](../adr/0148-confirmed-activation-in-platform-adapters.md)).
+A supported request may still fail with `PermissionDenied`, `Unavailable` or
+another normalized error.
 No success timer substitutes for a platform result. Both operations are currently
 non-cancellable and have no entity result refs. They do not kill a provider or its
 application scope and do not change window placement or display configuration.
@@ -215,5 +216,6 @@ The [EWMH adapter](x11-ewmh.md) reuses the internal scalar transport with an
 explicitly selected trusted owner. It publishes normal EWMH clients with opaque
 per-lifetime tokens, bounded exact desktop metadata and no title/class fallback.
 Output names are empty until output placement is implemented. The public
-PlatformWindows1 wire contract remains unchanged; EWMH completion acknowledges
-checked dispatch, with final focus/placement policy owned by the window manager.
+PlatformWindows1 wire contract remains unchanged. An EWMH `activate` completes
+once `_NET_ACTIVE_WINDOW` names the target, as above; `close` acknowledges
+checked dispatch, and placement policy stays with the window manager.

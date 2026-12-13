@@ -269,7 +269,7 @@ the sheet. The ⏻ exception of §5.7 does not apply to it.
   `no_global_key_is_grabbed_while_the_daemon_is_gone`,
   `no_global_key_is_grabbed_without_a_session_bus` and
   `the_menu_keys_follow_the_shell_focus_at_once`, and
-  `focus_watch` `a_focus_change_wakes_the_loop_at_once` (Xvfb, #507).
+  `window_watch` `a_focus_change_wakes_the_loop_at_once` (Xvfb, #507).
 - `key_sequence` `a_configured_menu_key_stays_bound_inside_the_shell`;
   `global_home` `home_wins_a_key_the_quick_menu_action_still_holds`,
   `swapped_home_and_quick_menu_keys_follow_the_configuration`,

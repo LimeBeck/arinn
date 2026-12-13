@@ -58,7 +58,8 @@ pub fn validate_control(fields: &[String]) -> Result<(), ErrorCode> {
     validation::id(&fields[2])
 }
 
-/// Empty acknowledges dispatch; all other values are safe normalized errors.
+/// Empty acknowledges success: accepted dispatch for `close`, the window observed
+/// active for `activate` (ADR-0148). All other values are safe normalized errors.
 pub fn validate_completion(request_id: &str, error: &str) -> Result<(), ErrorCode> {
     platform::generation(request_id)?;
     if ![

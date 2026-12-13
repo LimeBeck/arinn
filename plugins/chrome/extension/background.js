@@ -154,22 +154,42 @@ function errorCode(error) {
     return /no tab|no window|not found/i.test(text) ? "NotFound" : "Unavailable";
 }
 
+async function openManaged(command) {
+    const target = /^https?:\/\//i.test(command.url) ? origin(command.url) : "";
+    if (!target) throw new Error("InvalidArgument");
+    const auth = typeof ArinnAuthorization === "undefined" ? null : ArinnAuthorization;
+    if (auth && !await auth.ready()) throw new Error("Unavailable");
+    const matches = tab => tab.active && !tab.incognito && !auth?.ownsTab(tab)
+        && origin(tab.url || tab.pendingUrl || "") === target;
+    const windows = await chrome.windows.getAll({ populate: true, windowTypes: [MANAGED] });
+    for (const window of windows) {
+        if (window.incognito || auth?.owns(window)) continue;
+        const tab = (window.tabs || []).find(matches);
+        if (!tab) continue;
+        if (command.action === "navigate") {
+            // The active tab can move or change origin during discovery.
+            if (!Number.isInteger(tab.id) || tab.id < 0) throw new Error("Unavailable");
+            const current = await chrome.tabs.get(tab.id);
+            if (current.windowId !== window.id || !matches(current)) throw new Error("Unavailable");
+            const updated = await chrome.tabs.update(tab.id, { url: command.url, active: true });
+            if (updated?.windowId !== window.id) throw new Error("Unavailable");
+        }
+        await chrome.windows.update(window.id, { focused: true, state: "fullscreen" });
+        return { windowId: window.id, created: false };
+    }
+    const created = await chrome.windows.create({ url: command.url, type: MANAGED, focused: true });
+    await chrome.windows.update(created.id, { focused: true, state: "fullscreen" });
+    return { windowId: created.id, created: true };
+}
+
 async function execute(command) {
     if (command.action === "activate") {
         const tab = await chrome.tabs.update(command.tabId, { active: true });
         await chrome.windows.update(tab.windowId, { focused: true });
     } else if (command.action === "close") {
         await chrome.tabs.remove(command.tabId);
-    } else if (command.action === "open") {
-        const target = /^https?:\/\//i.test(command.url) ? origin(command.url) : "";
-        if (!target) throw new Error("InvalidArgument");
-        // An open service is focused instead of being opened twice.
-        const windows = await chrome.windows.getAll({ populate: true, windowTypes: [MANAGED] });
-        const open = windows.find(w => !w.incognito && (w.tabs || []).some(
-            t => t.active && origin(t.url || t.pendingUrl || "") === target));
-        const id = open ? open.id : (await chrome.windows.create({ url: command.url, type: MANAGED, focused: true })).id;
-        await chrome.windows.update(id, { focused: true, state: "fullscreen" });
-        return { windowId: id, created: !open };
+    } else if (command.action === "open" || command.action === "navigate") {
+        return openManaged(command);
     } else {
         throw new Error("InvalidArgument");
     }

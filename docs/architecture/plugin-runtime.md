@@ -154,10 +154,10 @@ The desktop ApplicationProvider owns browser application launch. The Chrome prov
   - MV3 service worker; `key` fixes the ID `eajlncomibfmpmkhkbcdmajmkpfaaibf`;
   - sends `{"type":"snapshot","windows":[{id,focused}],"tabs":[{id,windowId,title,url,active,audible}]}`, debounced by 150 ms;
   - keeps each full read tied to its native port and orders successful posts by read start. A late reply cannot restore closed tabs after a newer snapshot or cross a reconnect. Pending reads do not prevent publication during a burst of events.
-  - executes `{"type":"command","serial","action","tabId","url"}` (`activate`, `close`, `open`) and answers `{"type":"result","serial","error"}`;
+  - executes tab commands (`activate`, `close`) and URL commands (`open`, `navigate`). The result carries the command serial, an error code, the selected window ID and whether the window was created.
   - skips incognito windows and tabs;
   - window per activity ([ADR-0050](../adr/0050-window-per-browser-activity.md), [#100](https://github.com/LimeBeck/arinn/issues/100)): every window Arinn manages has the Chrome window type `popup`, so the rules survive a service worker restart without a `storage` permission. Snapshots list `normal` and `popup` windows;
-  - `open` focuses a managed window whose active tab has the same origin (scheme, host and port), otherwise creates a `popup` window; either way the window becomes focused and fullscreen. It never adds a tab to an existing window;
+  - `open` focuses a managed window whose active tab has the same origin (scheme, host and effective port). `navigate` rechecks the tab and loads the resolved URL in it before focusing the window. Both exclude temporary authorization windows and tabs. Without a match, both create a fullscreen popup ([ADR-0150](../adr/0150-typed-browser-navigation.md)).
   - a tab whose opener is in a managed window (a `target=_blank` link; Chrome places it in a normal window) moves into its own fullscreen `popup` window;
   - a managed window that leaves fullscreen returns to it on `windows.onBoundsChanged`; minimised windows are left alone. Pages' own `window.open` popups are also `popup` windows and are therefore kept fullscreen;
   - KWin reports managed windows with the app ID `chrome-<extension id>-<profile>` and ordinary windows with `google-chrome`; window association ([#101](https://github.com/LimeBeck/arinn/issues/101)) may use this.
@@ -166,13 +166,13 @@ The desktop ApplicationProvider owns browser application launch. The Chrome prov
   - frames Native Messaging with at most 8 MiB in and 1 MiB out;
   - rejects unknown message types and fields;
   - attaches to the provider's well-known name `org.arinn.ChromeBridge1` and publishes snapshots;
-  - exports `org.arinn.ChromeHost1.Command(action, tab, url) → error` only to the bridge owner, with a 5 s result timeout;
+  - exports `org.arinn.ChromeHost1.Command(action, tab, url, request_id) → (error, window_id, created)` only to the bridge owner, with a 5 s result timeout.
   - exits when the port closes, a message is malformed or the provider goes away. It never logs titles or URLs.
 - **Provider** (`arinn-plugin-chrome`):
   - owns `org.arinn.ChromeBridge1` (one instance per session) and serves `BrowserProvider1` through the SDK;
   - merges up to 16 connections: tab IDs `c<n>:t<tab>`, window IDs `c<n>:w<window>`; only the most recently focused connection keeps a focused window;
   - cuts long titles, and replaces URLs that break the wire rules with an empty string;
-  - `open` goes to the most recently focused connection;
+  - `open` and `navigate` go to the most recently focused connection.
   - backend `unavailable` without a browser;
   - window tokens link browser windows to platform windows by focus agreement ([ADR-0052](../adr/0052-browser-window-association.md), [#101](https://github.com/LimeBeck/arinn/issues/101)). The provider reads `PlatformWindows1` under its registration. One focused browser window and one active platform window that agree for 0.5 s are linked. A link ends when either side, the platform generation or the registration goes away.
 - **Packaging:** the same host manifest is installed for Google Chrome (`/etc/opt/chrome/native-messaging-hosts/`) and Chromium (`/etc/chromium/native-messaging-hosts/`).
@@ -181,14 +181,14 @@ The desktop ApplicationProvider owns browser application launch. The Chrome prov
   - a manifest declares exactly one routed capability, `application` or `browser`; other sets are incompatible (`Unsupported`);
   - for a `browser` provider the daemon imports the tab snapshot and exports `Browser1` at the provider's path;
   - `ActivateTab` asks the provider to select the tab, then activates the tab's compositor window through PlatformWindows1 when its window has a token, which also hides Home; without a token it only hides Home and the browser's own focus request decides;
-  - `WebShortcuts1.Open` opens the URL in the first ready provider with a connected browser. It then waits up to 2 s for the provider's next snapshot. If the URL opened a new window, the daemon only hides Home. Otherwise it activates the focused window's token (ADR-0052);
+  - `WebShortcuts1.Open` calls `OpenUrl` on the first ready provider with a connected browser. For both opening and navigation the provider raises the exact existing window returned by the extension through its validated platform token. New windows rely on browser focus. The daemon dismisses Home after success ([ADR-0119](../adr/0119-explicit-browser-open-window.md)).
   - `browser` providers may read platform windows, for window association;
   - with no browser connected, `WebShortcuts1.Open` first launches the browser application through the ApplicationProvider ([ADR-0055](../adr/0055-launching-a-closed-browser.md)). The application is `browser_application` in `config.toml`, or else the first launchable entry of the packaged `/usr/share/arinn/browser-applications.toml`. Launch, connection and open share one 30 s deadline.
   - `Browse1` ([ADR-0066](../adr/0066-address-and-search-contract.md), [#177](https://github.com/LimeBeck/arinn/issues/177)):
-    - resolves typed text with `browse::resolve_input` and the selected engine, then opens the URL through the same path as `WebShortcuts1.Open`;
+    - resolves typed text with `browse::resolve_input` and the selected engine. `Browse1.Open` shares the browser launch path with shortcuts and sends the result through [`NavigateUrl`](../adr/0151-browser-navigation-command.md). A failed or unsupported navigation fails the operation without retrying as a shortcut.
     - engines come from the packaged `/usr/share/arinn/search-engines.toml`, read once at start. The daemon setting `search_engine` (provider `arinn`) is an enum over them, and an empty or unknown value uses the first engine. With no engines, the setting is not listed and every search is `invalid`;
     - the same `arinn` source holds the shell's preferences `light_field`, `light_follows_time`, `ambient_timeout` ([ADR-0112](../adr/0112-shell-preferences-as-core-settings.md), [ADR-0136](../adr/0136-hearth-light-visual-direction.md)) and `music_disabled_sources` ([#842](https://github.com/LimeBeck/arinn/issues/842));
-    - an accepted `Open` records the trimmed text in `browse_recent` in `state.sqlite3` (introduced in schema version 4), newest first, deduplicated, keeping five, and emits `RecentChanged`. Typed text and URLs are never logged.
+    - recent entries in `browse_recent` follow [ADR-0139](../adr/0139-site-or-search-recents-privacy.md). Addresses omit queries and fragments, and loopback addresses are excluded. Navigation still receives the full resolved URL. Typed text and URLs are never logged.
 
 Verification:
 

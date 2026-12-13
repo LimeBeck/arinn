@@ -24,6 +24,13 @@ pub const MAX_CONNECTIONS: usize = 16;
 pub const MAX_TITLE_BYTES: usize = 1024;
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(6);
 
+/// The destination alone cannot distinguish explicit input from a shortcut.
+#[derive(Clone, Copy)]
+pub enum OpenIntent {
+    Shortcut,
+    Navigate,
+}
+
 struct Connection {
     owner: String,
     /// The browser process that started this host (ADR-0096), or 0.
@@ -238,6 +245,7 @@ impl Bridge {
         &self,
         connection: &zbus::Connection,
         url: &str,
+        intent: OpenIntent,
     ) -> Result<(String, bool), ErrorCode> {
         let (id, host) = {
             let state = self.state.lock().unwrap();
@@ -248,7 +256,11 @@ impl Bridge {
                 .map(|(id, c)| (id.clone(), c.owner.clone()))
                 .ok_or(ErrorCode::Unavailable)?
         };
-        let (window, created) = Self::command_result(connection, &host, "open", 0, url, "").await?;
+        let action = match intent {
+            OpenIntent::Shortcut => "open",
+            OpenIntent::Navigate => "navigate",
+        };
+        let (window, created) = Self::command_result(connection, &host, action, 0, url, "").await?;
         if window < 0 {
             return Err(ErrorCode::Unavailable);
         }
@@ -519,7 +531,7 @@ impl Bridge {
     default_path = "/org/arinn/ChromeHost1"
 )]
 pub trait Host {
-    /// `action` is `activate`, `close` or `open`; returns "" or an error code.
+    /// Actions are listed in [`crate::messages::ACTIONS`].
     fn command(
         &self,
         action: &str,

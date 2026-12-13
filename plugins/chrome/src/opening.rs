@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Arinn contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Raise the exact window selected by an OpenUrl command (ADR-0119).
-use crate::bridge::Bridge;
+//! Raise the exact window selected by a shortcut or explicit navigation (ADR-0119).
+use crate::bridge::{Bridge, OpenIntent};
 use arinn_plugin_sdk::{platform::WindowClient, runtime::RegistrationContext};
 use arinn_protocol::{browser::BrowserWindow, production, validation::ErrorCode};
 use std::{
@@ -94,12 +94,13 @@ impl OpenWindows {
         connection: &zbus::Connection,
         bridge: &Bridge,
         url: &str,
+        intent: OpenIntent,
     ) -> Result<(), ErrorCode> {
         // Leave reply time inside the daemon's ten-second OpenUrl budget.
         // Cancellation never replays a command already sent to the platform.
         tokio::time::timeout(
             Duration::from_secs(8),
-            self.open_selected(connection, bridge, url),
+            self.open_selected(connection, bridge, url, intent),
         )
         .await
         .map_err(|_| ErrorCode::Timeout)?
@@ -110,9 +111,10 @@ impl OpenWindows {
         connection: &zbus::Connection,
         bridge: &Bridge,
         url: &str,
+        intent: OpenIntent,
     ) -> Result<(), ErrorCode> {
         let registration = self.registration()?;
-        let (id, created) = bridge.open(connection, url).await?;
+        let (id, created) = bridge.open(connection, url, intent).await?;
         self.check(&registration)?;
         // The browser raises a newly mapped window; it has no settled link yet.
         if created {

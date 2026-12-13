@@ -161,7 +161,7 @@ impl BrowserAuthEndpoint {
                 value.started_at = now();
             }
             let result = core
-                .open_browser_url(&url, &operation, Some(&owned.launch))
+                .open_browser_url(&url, &operation, BrowserOpen::Temporary(&owned.launch))
                 .await;
             owned.result.send_replace(Some(result));
             operation

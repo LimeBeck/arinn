@@ -58,7 +58,9 @@ impl Host {
             return Err(fdo::Error::AccessDenied("only the provider".into()));
         }
         let valid = match action {
-            "open" => arinn_protocol::web::open_url(url).is_ok(),
+            "open" | "navigate" => {
+                request_id.is_empty() && arinn_protocol::web::open_url(url).is_ok()
+            }
             "openTemporary" => {
                 arinn_protocol::validation::id(request_id).is_ok()
                     && url.starts_with("https://")

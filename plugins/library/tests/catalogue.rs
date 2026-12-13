@@ -312,6 +312,26 @@ fn hard_links_keep_one_resume_when_either_name_disappears() {
 
 #[test]
 fn hard_links_converging_on_two_known_paths_keep_the_matching_item() {
+    check_converged_links(LinkUpdate::Rescan);
+}
+
+#[test]
+fn importing_the_surviving_hard_link_keeps_the_matching_item() {
+    check_converged_links(LinkUpdate::ImportAfterRemoval);
+}
+
+#[test]
+fn importing_a_hard_link_does_not_restore_the_displaced_item() {
+    check_converged_links(LinkUpdate::ImportBothPresent);
+}
+
+enum LinkUpdate {
+    Rescan,
+    ImportAfterRemoval,
+    ImportBothPresent,
+}
+
+fn check_converged_links(update: LinkUpdate) {
     let scratch = Scratch::new();
     let root = scratch.path().join("root");
     let other = scratch.path().join("other");
@@ -336,6 +356,8 @@ fn hard_links_converging_on_two_known_paths_keep_the_matching_item() {
     let items = store.snapshot().unwrap().1;
     assert_eq!(items.len(), 3);
     let id = &items.iter().find(|row| row.title == "Original").unwrap().id;
+    let replaced = &items.iter().find(|row| row.title == "Alias").unwrap().id;
+    store.set_progress(replaced, 7_000_000, -1, false).unwrap();
     store.set_progress(id, 18_000_000, -1, false).unwrap();
     fs::remove_file(&alias).unwrap();
     fs::hard_link(&film, &alias).unwrap();
@@ -349,6 +371,46 @@ fn hard_links_converging_on_two_known_paths_keep_the_matching_item() {
                 .any(|row| row.available && row.title == "Separate")
         );
         assert_eq!(store.launch(id).unwrap().start_position_us, 18_000_000);
+    }
+    if !matches!(update, LinkUpdate::ImportBothPresent) {
+        fs::remove_file(&film).unwrap();
+    }
+    if !matches!(update, LinkUpdate::Rescan) {
+        let candidate = ImportCandidate {
+            source: EntityRef {
+                provider_id: "downloads".into(),
+                capability: "download".into(),
+                local_id: "links".into(),
+            },
+            file_uri: file_uri(&alias),
+            completion_id: "output".into(),
+        };
+        for _ in 0..2 {
+            let ids = store.import(std::slice::from_ref(&candidate)).unwrap();
+            assert_eq!(ids, std::slice::from_ref(id));
+            assert!(store.launch(replaced).is_err());
+        }
+    }
+    if matches!(update, LinkUpdate::ImportBothPresent) {
+        fs::remove_file(&film).unwrap();
+    }
+    drop(store);
+    let mut store = open(&scratch);
+    for _ in 0..2 {
+        store.scan(&scan).unwrap();
+        let continued = store.launch(id).unwrap();
+        assert_eq!(continued.uri, file_uri(&alias));
+        assert_eq!(continued.start_position_us, 18_000_000);
+        assert!(store.launch(replaced).is_err());
+        let resumes = store.resumes().unwrap();
+        assert_eq!(
+            resumes
+                .iter()
+                .find(|r| &r.content_id == replaced)
+                .unwrap()
+                .position_us,
+            7_000_000
+        );
     }
 }
 

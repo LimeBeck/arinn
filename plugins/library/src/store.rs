@@ -981,17 +981,10 @@ impl Store {
             return Err(ErrorCode::Unavailable);
         };
         let existing = self.load_root(root_id)?;
-        let old = existing
-            .iter()
-            .find(|row| row.kind != "series" && row.rel_path == file.rel)
-            .cloned()
-            .or_else(|| {
-                existing
-                    .iter()
-                    .find(|row| row.kind != "series" && same_fingerprint(row, &file))
-                    .cloned()
-            });
-        let mut pair = (file, old);
+        // Import and scan must agree when an old alias is also a known path.
+        let mut pair = pair_files(&existing, vec![file])
+            .pop()
+            .ok_or(ErrorCode::Internal)?;
         if settings.probe && needs_probe(&pair.0, pair.1.as_ref()) {
             pair.0.fresh_probe = probe_one(&settings.ffprobe, &pair.0.absolute);
         }
@@ -1584,18 +1577,27 @@ fn discover(settings: &Settings, mounts: &MountTables) -> Vec<RootScan> {
 }
 
 fn pair_files(existing: &[Row], mut files: Vec<DiskFile>) -> Vec<(DiskFile, Option<Row>)> {
-    let paths: HashMap<_, _> = existing
-        .iter()
-        .filter(|row| row.kind != "series")
-        .map(|row| (row.rel_path.as_str(), row))
-        .collect();
+    let mut paths = HashMap::new();
+    let mut inodes = HashMap::<i64, Vec<&Row>>::new();
+    for row in existing.iter().filter(|row| row.kind != "series") {
+        if let Some(inode) = row.inode {
+            inodes.entry(inode).or_default().push(row);
+        }
+        // The unavailable history of a displaced item can share a path
+        // with the live row after the original link has disappeared.
+        let entry = paths.entry(row.rel_path.as_str()).or_insert(row);
+        if row.available {
+            *entry = row;
+        }
+    }
     // Pick the representative before assigning UUIDs. If two known paths
     // become aliases, prefer the one that kept its file. Reserve path matches
     // before considering renames and break ties independently of readdir order.
     let priority = |file: &DiskFile| match paths.get(file.rel.as_str()) {
-        Some(row) if same_fingerprint(row, file) => 0,
-        Some(_) => 1,
-        None => 2,
+        Some(row) if row.available && same_fingerprint(row, file) => 0,
+        Some(row) if row.available => 1,
+        Some(_) => 2,
+        None => 3,
     };
     files.sort_unstable_by(|a, b| {
         priority(a)
@@ -1609,21 +1611,31 @@ fn pair_files(existing: &[Row], mut files: Vec<DiskFile>) -> Vec<(DiskFile, Opti
         if file.inode.is_some_and(|inode| !seen_inodes.insert(inode)) {
             continue;
         }
-        let by_path = paths.get(file.rel.as_str()).copied();
-        let by_fp = by_path.cloned().or_else(|| {
-            existing
-                .iter()
-                .find(|row| {
-                    row.kind != "series"
-                        && !claimed.contains(&row.id)
-                        && same_fingerprint(row, &file)
-                })
-                .cloned()
-        });
-        if let Some(row) = &by_fp {
+        let path = paths
+            .get(file.rel.as_str())
+            .copied()
+            .filter(|row| !claimed.contains(&row.id));
+        // A live path wins. An unavailable path may be the displaced alias,
+        // so consult the surviving file's fingerprint before restoring it.
+        let matched = path
+            .filter(|row| row.available)
+            .or_else(|| {
+                inodes
+                    .get(&file.inode?)?
+                    .iter()
+                    .copied()
+                    .filter(|row| {
+                        !claimed.contains(&row.id)
+                            && (row.available || path.is_none() || row.rel_path == file.rel)
+                            && same_fingerprint(row, &file)
+                    })
+                    .max_by_key(|row| (row.available, row.rel_path == file.rel))
+            })
+            .or(path);
+        if let Some(row) = matched {
             claimed.insert(row.id.clone());
         }
-        paired.push((file, by_fp));
+        paired.push((file, matched.cloned()));
     }
     paired
 }

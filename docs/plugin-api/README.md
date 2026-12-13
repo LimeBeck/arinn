@@ -69,10 +69,18 @@ the shell through `org.arinn.Browser1` ([browser1.xml](browser1.xml)). Types are
   validated PlatformWindows1 token or empty. Tab URLs are single-line, at most
   16 KiB and may use any scheme the browser shows. Tab records carry no favicon in
   version 1; saved-shortcut site icons use the separate optional API below.
-- Provider methods: `GetTabs`, `BackendState`, `OpenUrl(generation, url)`
-  (`http`/`https` only), `ActivateTab(generation, id)`, `CloseTab(generation, id)`
-  and the `StateChanged(generation, revision)` signal; a backend-state change
-  alone publishes a new revision. Only the daemon may call them.
+- Provider methods include `GetTabs`, `BackendState`, `OpenUrl(generation, url)`,
+  `NavigateUrl(generation, url)`, `ActivateTab(generation, id)` and
+  `CloseTab(generation, id)`. A backend-state change alone
+  publishes a new revision through `StateChanged(generation, revision)`.
+  Only the daemon may call provider methods.
+- Both URL methods accept only validated HTTP(S) addresses. `OpenUrl` focuses
+  an existing managed window with a matching active origin for a shortcut.
+  `NavigateUrl` loads the complete resolved destination in that tab for an
+  explicit request. Both create a managed window if there is no match.
+  [ADR-0151](../adr/0151-browser-navigation-command.md) specifies compatibility.
+  Existing handlers default to `Unsupported` for navigation. Never fall back
+  to `OpenUrl` on a missing method or a failed navigation.
 - Daemon methods: `GetTabs`, and `ActivateTab`/`CloseTab` with a request ID,
   returning `Operation1` objects. The shell has no generic open-URL method; it
   opens web shortcuts through `WebShortcuts1.Open`.

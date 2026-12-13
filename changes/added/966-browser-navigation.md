@@ -1,0 +1,1 @@
+- Browser providers can handle explicit address and search navigation separately from opening a saved shortcut.

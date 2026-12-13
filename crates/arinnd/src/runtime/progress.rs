@@ -3,11 +3,13 @@
 
 //! Playback progress forwarding (ADR-0054, ADR-0061): the daemon passes the
 //! position of media sessions opened from a library item to that library's
-//! `LibraryResume1.SetProgress`. The provider applies the resume rules and is
+//! resume interfaces (ADR-0149). The provider applies the resume rules and is
 //! the only persistent store.
 use super::*;
 use arinn_protocol::{
-    library::{FEATURE_RESUME, LibraryResumeProxy},
+    library::{
+        FEATURE_RESUME, FEATURE_RESUME_POSITION, LibraryResumePositionProxy, LibraryResumeProxy,
+    },
     media::{self, Session},
 };
 use std::collections::HashMap;
@@ -15,7 +17,7 @@ use std::collections::HashMap;
 /// While playing, progress is forwarded at least this often (media-mvp.md).
 pub(super) const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
 /// A position this far from the extrapolated one is a seek.
-const SEEK_THRESHOLD_US: i64 = 2_000_000;
+const SEEK_THRESHOLD_US: u64 = 2_000_000;
 const SET_PROGRESS_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What was last forwarded for one session.
@@ -89,18 +91,23 @@ impl Core {
             let position = current_position(session);
             let playing = session.state == "playing";
             let ended = media::ended(&session.state);
-            let send = match progress.get(&session.id) {
-                None => true,
-                Some(sent) => {
+            let previous = progress.get(&session.id).filter(|sent| {
+                sent.library == session.content.provider_id
+                    && sent.content == session.content.local_id
+            });
+            let seek = previous
+                .is_some_and(|sent| position.abs_diff(sent.expected(now)) > SEEK_THRESHOLD_US);
+            if seek
+                || previous.is_none_or(|sent| {
                     sent.playing != playing
                         || sent.ended != ended
-                        || sent.library != session.content.provider_id
-                        || sent.content != session.content.local_id
-                        || (position - sent.expected(now)).abs() > SEEK_THRESHOLD_US
                         || (playing && now.duration_since(sent.at) >= PROGRESS_INTERVAL)
-                }
-            };
-            if send {
+                })
+            {
+                // A first observation or a change while paused only establishes
+                // an anchor. A pause after continuous playback can carry progress.
+                let playback = !seek
+                    && previous.is_some_and(|sent| sent.playing && position > sent.position_us);
                 let sent = Sent {
                     at: now,
                     position_us: position,
@@ -110,24 +117,25 @@ impl Core {
                     library: session.content.provider_id.clone(),
                     content: session.content.local_id.clone(),
                 };
-                updates.push(sent.clone());
+                updates.push((sent.clone(), playback));
                 progress.insert(session.id.clone(), sent);
             }
         }
         // Only a disappearance between trustworthy observations implies a stop.
         for (_, mut sent) in progress.extract_if(|id, _| !linked.contains(id.as_str())) {
-            sent.position_us = sent.expected(now);
-            sent.playing = false;
-            updates.push(sent);
+            let stop_position = sent.expected(now);
+            let playback = sent.playing && stop_position > sent.position_us;
+            sent.position_us = stop_position;
+            updates.push((sent, playback));
         }
-        for sent in updates {
-            self.set_progress(sent).await;
+        for (sent, playback) in updates {
+            self.set_progress(sent, playback).await;
         }
     }
 
     /// Best effort: the resume store is the library provider's; a missed
     /// update is corrected by the next one.
-    async fn set_progress(&self, sent: Sent) {
+    async fn set_progress(&self, sent: Sent, playback: bool) {
         let target = {
             let state = self.state.lock().await;
             state
@@ -139,11 +147,38 @@ impl Core {
                         && !p.owner.is_empty()
                         && p.features.iter().any(|f| f == FEATURE_RESUME)
                 })
-                .map(|p| (p.owner.clone(), p.info.generation.clone()))
+                .map(|p| {
+                    (
+                        p.owner.clone(),
+                        p.info.generation.clone(),
+                        p.features.iter().any(|f| f == FEATURE_RESUME_POSITION),
+                    )
+                })
         };
-        let Some((owner, generation)) = target else {
+        let Some((owner, generation, supports_position)) = target else {
             return;
         };
+        if supports_position && !playback && !sent.ended {
+            let Ok(builder) =
+                LibraryResumePositionProxy::builder(&self.connection).destination(owner)
+            else {
+                return;
+            };
+            if let Ok(proxy) = builder.build().await {
+                let _ = tokio::time::timeout(
+                    SET_PROGRESS_TIMEOUT,
+                    proxy.set_position(
+                        &generation,
+                        &sent.content,
+                        sent.position_us,
+                        sent.duration_us,
+                    ),
+                )
+                .await;
+            }
+            // Never turn failed position delivery into evidence of playback.
+            return;
+        }
         let Ok(builder) = LibraryResumeProxy::builder(&self.connection).destination(owner) else {
             return;
         };

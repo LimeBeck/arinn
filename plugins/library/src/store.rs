@@ -637,6 +637,19 @@ impl Store {
         })
     }
 
+    pub fn set_position(
+        &mut self,
+        id: &str,
+        position_us: i64,
+        duration_us: i64,
+    ) -> Result<(), ErrorCode> {
+        if self.item_row(id)?.is_none() {
+            return Err(ErrorCode::NotFound);
+        }
+        let next = progress::apply_position(&self.progress_of(id)?, position_us, duration_us)?;
+        self.write_progress(id, &next)
+    }
+
     pub fn set_progress(
         &mut self,
         id: &str,

@@ -1,14 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Arinn contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Serves `LibraryProvider1`, `LibraryResume1`, `LibraryImport1`,
+//! Serves `LibraryProvider1`, `LibraryResume1`, `LibraryResumePosition1`, `LibraryImport1`,
 //! `LibraryRoots1` and `ProviderSettings1`. Scanning runs beside the snapshot
 //! and does not hold the D-Bus reply path.
 
 use crate::store::{Settings, Store};
 use arinn_plugin_sdk::runtime::{
     AssetHandler, LibraryExtensions, LibraryHandler, LibraryImportHandler, LibraryMetadata,
-    LibraryResumeHandler, LibraryService, SettingsHandler, run_library_on, serve_settings,
+    LibraryResumeHandler, LibraryResumePositionHandler, LibraryService, SettingsHandler,
+    run_library_on, serve_settings,
 };
 use arinn_protocol::{
     library::{
@@ -119,7 +120,7 @@ pub async fn serve(connection: zbus::Connection) -> Result<(), ErrorCode> {
         },
         LibraryExtensions::default()
             .assets(bridge.clone())
-            .resume(bridge.clone())
+            .resume_with_position(bridge.clone())
             .import(bridge.clone())
             .roots()
             .additions()
@@ -418,6 +419,17 @@ impl LibraryHandler for Bridge {
             }
             Ok(source)
         })
+    }
+}
+
+impl LibraryResumePositionHandler for Bridge {
+    fn set_position(
+        &self,
+        id: String,
+        position_us: i64,
+        duration_us: i64,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ErrorCode>> + Send + '_>> {
+        Box::pin(self.update_resume(move |store| store.set_position(&id, position_us, duration_us)))
     }
 }
 

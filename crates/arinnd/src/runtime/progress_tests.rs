@@ -82,6 +82,7 @@ impl FakePlayer {
 #[derive(Clone)]
 struct FakeLibrary {
     generation: String,
+    position: bool,
 }
 #[zbus::interface(name = "org.arinn.LibraryProvider1")]
 impl FakeLibrary {
@@ -118,7 +119,11 @@ impl FakeLibrary {
         "available".into()
     }
     fn features(&self) -> Vec<String> {
-        vec![FEATURE_RESUME.into()]
+        let mut features = vec![FEATURE_RESUME.into()];
+        if self.position {
+            features.push(arinn_protocol::library::FEATURE_RESUME_POSITION.into());
+        }
+        features
     }
     fn launch(&self, _generation: &str, _id: &str) -> production::Result<(PlaybackSource,)> {
         Err(ErrorCode::Unsupported.into())
@@ -155,6 +160,26 @@ impl FakeResume {
     }
 }
 
+#[derive(Default, Clone)]
+struct Positions(Arc<StdMutex<Vec<i64>>>);
+
+#[zbus::interface(name = "org.arinn.LibraryResumePosition1")]
+impl Positions {
+    fn set_position(
+        &self,
+        _generation: &str,
+        _content_id: &str,
+        position_us: i64,
+        _duration_us: i64,
+    ) -> production::Result<()> {
+        self.0.lock().unwrap().push(position_us);
+        if position_us == 299 * S {
+            return Err(ErrorCode::Unavailable.into());
+        }
+        Ok(())
+    }
+}
+
 struct Fixture {
     bus: Child,
     folder: PathBuf,
@@ -162,6 +187,7 @@ struct Fixture {
     _providers: Vec<Connection>,
     player: Arc<StdMutex<PlayerState>>,
     calls: Calls,
+    positions: Positions,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -231,6 +257,9 @@ fn provider(
 }
 impl Fixture {
     async fn new(initial: Vec<Session>) -> Self {
+        Self::with_position(initial, false).await
+    }
+    async fn with_position(initial: Vec<Session>, position: bool) -> Self {
         let mut bus = Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
             .stdout(Stdio::piped())
@@ -257,6 +286,14 @@ impl Fixture {
         );
         let (lg, pg) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
         let calls: Calls = Arc::default();
+        let positions = Positions::default();
+        if position {
+            library
+                .object_server()
+                .at(production::PROVIDER_PATH, positions.clone())
+                .await
+                .unwrap();
+        }
         let player_state = Arc::new(StdMutex::new(PlayerState {
             revision: 1,
             sessions: initial,
@@ -269,6 +306,7 @@ impl Fixture {
                 production::PROVIDER_PATH,
                 FakeLibrary {
                     generation: lg.clone(),
+                    position,
                 },
             )
             .await
@@ -331,6 +369,7 @@ impl Fixture {
             _providers: vec![library, player],
             player: player_state,
             calls,
+            positions,
         }
     }
     /// Replace the player's sessions; the 1 s watcher tick picks them up.
@@ -365,6 +404,49 @@ impl Fixture {
     }
 }
 const S: i64 = 1_000_000;
+
+#[tokio::test]
+async fn seeks_do_not_report_playback_even_when_position_delivery_fails() {
+    let f = Fixture::with_position(Vec::new(), true).await;
+    let mut progress = Progress::new();
+    let mut sample = session("s1", "paused", 205 * S, true);
+    sample.duration_us = 300 * S;
+    for second in [205, 215, 215, 299, 215] {
+        sample.position_us = second * S;
+        f.core
+            .forward_progress(&mut progress, &[sample.clone()])
+            .await;
+    }
+    assert!(f.calls.lock().unwrap().is_empty());
+    assert_eq!(
+        *f.positions.0.lock().unwrap(),
+        [205 * S, 215 * S, 299 * S, 215 * S]
+    );
+
+    sample.state = "playing".into();
+    sample.anchor_us = monotonic_us();
+    f.core
+        .forward_progress(&mut progress, &[sample.clone()])
+        .await;
+    assert!(f.calls.lock().unwrap().is_empty());
+    // An ordinary five seconds of playback inside the credits, then pause.
+    progress.get_mut("s1").unwrap().at -= PROGRESS_INTERVAL;
+    sample.state = "paused".into();
+    sample.position_us = 220 * S;
+    f.core
+        .forward_progress(&mut progress, &[sample.clone()])
+        .await;
+    sample.state = "ended".into();
+    sample.position_us = 300 * S;
+    f.core.forward_progress(&mut progress, &[sample]).await;
+    assert_eq!(
+        *f.calls.lock().unwrap(),
+        [
+            ("film-1".into(), 220 * S, 300 * S, false),
+            ("film-1".into(), 300 * S, 300 * S, true),
+        ]
+    );
+}
 
 #[tokio::test]
 async fn failed_reads_keep_the_snapshot_without_advancing_resume() {

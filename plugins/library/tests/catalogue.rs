@@ -619,6 +619,37 @@ fn changed_rules_reclassify_without_losing_identity_or_progress() {
 }
 
 #[test]
+fn paused_seek_survives_reopen_until_playback_in_the_credits() {
+    const S: i64 = 1_000_000;
+    let scratch = Scratch::new();
+    let root = scratch.path().join("root");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("Feature.mkv"), b"film").unwrap();
+    let mut store = open(&scratch);
+    store
+        .scan(&settings(&root, false, PathBuf::from("ffprobe")))
+        .unwrap();
+    let id = store.snapshot().unwrap().1[0].id.clone();
+    for second in [205, 215, 215, 299, 215] {
+        store.set_position(&id, second * S, 300 * S).unwrap();
+        assert!(!store.resumes().unwrap()[0].completed);
+    }
+    drop(store);
+    let mut store = open(&scratch);
+    let row = &store.resumes().unwrap()[0];
+    assert_eq!(row.position_us, 215 * S);
+    assert!(!row.completed);
+    assert_eq!(
+        store.launch_for_playback(&id).unwrap().0.start_position_us,
+        215 * S
+    );
+    store.set_progress(&id, 220 * S, 300 * S, false).unwrap();
+    assert!(store.resumes().unwrap()[0].completed);
+    store.set_position(&id, 205 * S, 300 * S).unwrap();
+    assert!(store.resumes().unwrap()[0].completed);
+}
+
+#[test]
 fn resume_rules_and_launch_position() {
     let scratch = Scratch::new();
     let root = scratch.path().join("root");

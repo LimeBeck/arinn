@@ -6,7 +6,7 @@
 //! never logged (spec §11, §13).
 use super::*;
 use crate::browse::{Engine, selected};
-use arinn_protocol::browse::{KIND_INVALID, Target, resolve_input};
+use arinn_protocol::browse::{KIND_INVALID, KIND_SEARCH, Target, resolve_input};
 
 impl Core {
     /// The packaged search engines (`crate::browse::load_engines`).
@@ -23,13 +23,29 @@ impl Core {
             .map_err(|_| ErrorCode::Internal)
     }
 
-    fn resolve_text(&self, text: &str) -> Target {
-        let configured = Config::load(&self.paths.config)
-            .map(|c| c.search_engine)
-            .unwrap_or_default();
+    async fn resolve_text(&self, text: &str) -> Target {
+        let Some(first) = self.search_engines.first() else {
+            return resolve_input(text, "", "");
+        };
+        // Classify once with the packaged default. Only a search with a
+        // choice of engines needs the current setting.
+        let fallback = resolve_input(text, &first.template, &first.title);
+        if fallback.kind != KIND_SEARCH || self.search_engines.len() == 1 {
+            return fallback;
+        }
+        let directory = self.paths.config.clone();
+        let Ok(Ok(configured)) = tokio::task::spawn_blocking(move || {
+            Config::load(&directory).map(|config| config.search_engine)
+        })
+        .await
+        else {
+            return fallback;
+        };
         match selected(&self.search_engines, &configured) {
-            Some(engine) => resolve_input(text, &engine.template, &engine.title),
-            None => resolve_input(text, "", ""),
+            Some(engine) if engine.id != first.id => {
+                resolve_input(text, &engine.template, &engine.title)
+            }
+            _ => fallback,
         }
     }
 
@@ -55,7 +71,7 @@ impl Core {
         request_id: &str,
         caller: &str,
     ) -> Result<OwnedObjectPath, ErrorCode> {
-        let target = self.resolve_text(text);
+        let target = self.resolve_text(text).await;
         if target.kind == KIND_INVALID {
             return Err(ErrorCode::InvalidArgument);
         }
@@ -109,7 +125,7 @@ pub(super) struct BrowseEndpoint {
 #[zbus::interface(name = "org.arinn.Browse1")]
 impl BrowseEndpoint {
     async fn resolve(&self, text: &str) -> (Target,) {
-        (self.core.resolve_text(text),)
+        (self.core.resolve_text(text).await,)
     }
     async fn open(
         &self,

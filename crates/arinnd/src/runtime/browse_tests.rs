@@ -126,6 +126,68 @@ fn error_name<T: std::fmt::Debug>(result: zbus::Result<T>) -> String {
 }
 
 #[tokio::test]
+async fn a_burst_of_previews_does_not_record_recent_input() {
+    let f = Fixture::new(engines()).await;
+    let api = f.api().await;
+    for i in 0..12 {
+        assert_eq!(
+            api.resolve(&format!("fixture {i}")).await.unwrap().0.engine,
+            "Engine one"
+        );
+        assert_eq!(
+            api.resolve(&format!("example.org/{i}"))
+                .await
+                .unwrap()
+                .0
+                .kind,
+            KIND_ADDRESS
+        );
+    }
+    assert!(api.get_recent().await.unwrap().is_empty());
+}
+
+#[test]
+fn selecting_an_engine_yields_the_runtime_worker_while_configuration_is_delayed() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let f = Fixture::new(engines()).await;
+            let endpoint = BrowseEndpoint {
+                core: f._core.clone(),
+            };
+            let (started, busy) = tokio::sync::oneshot::channel();
+            let (release, held) = std::sync::mpsc::channel();
+            let worker = tokio::task::spawn_blocking(move || {
+                started.send(()).unwrap();
+                held.recv_timeout(Duration::from_secs(5)).unwrap();
+            });
+            busy.await.unwrap();
+            // A queued config read cannot complete. The same runtime thread
+            // must still be able to resolve an address which needs no engine.
+            let search = endpoint.resolve("fixture query");
+            tokio::pin!(search);
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            let waiting = search.as_mut().poll(&mut context).is_pending();
+            let address = endpoint.resolve("example.org");
+            tokio::pin!(address);
+            let direct = address.as_mut().poll(&mut context);
+            release.send(()).unwrap();
+            worker.await.unwrap();
+            assert!(
+                waiting,
+                "search read its configuration on the runtime worker"
+            );
+            assert!(
+                matches!(direct, std::task::Poll::Ready((target,)) if target.kind == KIND_ADDRESS)
+            );
+            assert_eq!(search.await.0.engine, "Engine one");
+        });
+}
+
+#[tokio::test]
 async fn resolve_follows_the_rules_and_the_selected_engine() {
     let f = Fixture::new(engines()).await;
     let api = f.api().await;

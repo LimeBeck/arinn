@@ -1,0 +1,1 @@
+- Clarified how browser windows are reused. An explicit address or search opens its result in the matching window. A saved shortcut keeps the current page.

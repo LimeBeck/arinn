@@ -284,8 +284,14 @@ its wait to 30 seconds. Errors remain on the entry screen for retry. The shell
 never constructs a search URL or selects an engine by product name.
 
 The already-open hint compares scheme, host (ignoring `www.`) and effective
-port with active browser tabs in the C++ model. The daemon/provider owns
-focus-or-create. Suggestions are recent entries, then open services, that match
+port with active browser tabs in the C++ model. The hint never turns Enter
+into a focus request. The provider chooses the managed window using the
+active tab's origin. Explicit input navigates that tab to the full resolved
+destination and focuses the window. A shortcut only focuses a match.
+Either command creates a managed window on a miss. Switching to an open
+activity leaves the page unchanged. See [ADR-0150](../adr/0150-typed-browser-navigation.md).
+
+Suggestions are recent entries, then open services, that match
 word prefixes of the text, up to four; web shortcuts are not suggested
 ([ADR-0103](../adr/0103-on-screen-keyboard.md)). Selecting one puts its value in
 the field: an open service's value is its origin, so the already-open hint names

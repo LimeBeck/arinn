@@ -799,15 +799,9 @@ async fn slow_import_does_not_block_new_snapshots_or_commit_a_remapped_result() 
     assert_eq!(f.ledger.lock().unwrap().entries.len(), 1);
 }
 
-#[tokio::test]
-async fn unsupported_from_a_replaced_library_is_retryable() {
-    let f = Fixture::new(vec![job("job", true, 1)]).await;
+async fn replace_library_during_import(f: &Fixture) {
     let gate = Arc::new(ImportGate::default());
-    {
-        let mut ledger = f.ledger.lock().unwrap();
-        ledger.gate = Some(gate.clone());
-        ledger.unsupported = true;
-    }
+    f.ledger.lock().unwrap().gate = Some(gate.clone());
     let replace = async {
         tokio::time::timeout(Duration::from_secs(5), gate.started.notified())
             .await
@@ -817,6 +811,26 @@ async fn unsupported_from_a_replaced_library_is_retryable() {
         gate.release.notify_one();
     };
     tokio::join!(f.sync(), replace);
+}
+
+#[tokio::test]
+async fn a_replaced_library_cannot_receive_the_next_batch() {
+    let f = Fixture::new(vec![job("job", true, 40)]).await;
+    replace_library_during_import(&f).await;
+    assert_eq!(f.ledger.lock().unwrap().batch_sizes, [32]);
+    assert_eq!(f.row().await.import_state, "pending");
+    f.sync().await;
+    assert_eq!(f.row().await.import_state, "imported");
+    let ledger = f.ledger.lock().unwrap();
+    assert_eq!(ledger.batch_sizes, [32, 32, 8]);
+    assert_eq!(ledger.entries.len(), 40);
+}
+
+#[tokio::test]
+async fn unsupported_from_a_replaced_library_is_retryable() {
+    let f = Fixture::new(vec![job("job", true, 1)]).await;
+    f.ledger.lock().unwrap().unsupported = true;
+    replace_library_during_import(&f).await;
     assert_eq!(f.row().await.import_state, "pending");
     f.ledger.lock().unwrap().unsupported = false;
     f.sync().await;

@@ -607,6 +607,12 @@ impl Core {
                     let mut ids = HashSet::new();
                     for chunk in import_batches(&library_generation, &candidates)? {
                         if !self
+                            .download_current(&library_id, &library_owner, &library_generation)
+                            .await
+                        {
+                            return Err(ErrorCode::Conflict);
+                        }
+                        if !self
                             .import_current(id, owner, generation, revision, job)
                             .await?
                         {

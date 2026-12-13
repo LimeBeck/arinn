@@ -153,6 +153,7 @@ The desktop ApplicationProvider owns browser application launch. The Chrome prov
 - **Extension** (`plugins/chrome/extension`, installed to `/usr/share/arinn/chrome-extension`):
   - MV3 service worker; `key` fixes the ID `eajlncomibfmpmkhkbcdmajmkpfaaibf`;
   - sends `{"type":"snapshot","windows":[{id,focused}],"tabs":[{id,windowId,title,url,active,audible}]}`, debounced by 150 ms;
+  - keeps each full read tied to its native port and orders successful posts by read start. A late reply cannot restore closed tabs after a newer snapshot or cross a reconnect. Pending reads do not prevent publication during a burst of events.
   - executes `{"type":"command","serial","action","tabId","url"}` (`activate`, `close`, `open`) and answers `{"type":"result","serial","error"}`;
   - skips incognito windows and tabs;
   - window per activity ([ADR-0050](../adr/0050-window-per-browser-activity.md), [#100](https://github.com/LimeBeck/arinn/issues/100)): every window Arinn manages has the Chrome window type `popup`, so the rules survive a service worker restart without a `storage` permission. Snapshots list `normal` and `popup` windows;

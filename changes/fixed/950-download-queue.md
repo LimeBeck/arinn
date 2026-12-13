@@ -1,0 +1,1 @@
+- The download queue continues to update during slow library imports. After a restart, imported files keep their Watch actions without repeat notifications. Late replies for a replaced provider or a remapped output no longer determine import status.

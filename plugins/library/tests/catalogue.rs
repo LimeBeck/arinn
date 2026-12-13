@@ -819,7 +819,7 @@ fn remapped_completion_tracks_a_rename_then_a_different_target() {
     );
     fs::write(&replacement, b"unrelated").unwrap();
     fs::remove_file(&moved).unwrap();
-    store.scan(&settings).unwrap();
+    // The next scan might still be discovering files when the remap arrives.
     let changed = store.import(&[candidate(&replacement)]).unwrap();
     assert_ne!(first, changed);
     let source = store.launch(&changed[0]).unwrap();

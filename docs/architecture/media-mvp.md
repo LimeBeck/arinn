@@ -24,7 +24,9 @@ root and containment before consulting the ledger. A hit must refer to an
 available item at that relative path in the same root. A changed mapping
 goes through normal catalogue matching and updates the ledger in the same
 transaction. A rename within a root can retain the item's UUID and resume.
-A different mapped item keeps its own playback history.
+A different mapped item keeps its own playback history. A missing predecessor
+becomes unavailable at import time. A scan records paths and availability
+before discovery so it cannot revert a remap committed during probing.
 
 **Settings and root availability** ([#551](https://github.com/LimeBeck/arinn/issues/551), [ADR-0065](../adr/0065-provider-settings-contract.md), [ADR-0071](../adr/0071-settings-editor-contract.md)). The provider exports `ProviderSettings1`, so Settings › Media edits its values. The schema has three settings:
 

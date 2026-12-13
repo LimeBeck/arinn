@@ -330,7 +330,7 @@ impl Store {
     }
 
     pub fn scan(&mut self, settings: &Settings) -> Result<(), ErrorCode> {
-        let baseline = self.item_ids()?;
+        let baseline = self.scan_baseline()?;
         let mut discovered = discover(settings, &self.mount_tables());
         attach_probes(self, settings, &mut discovered)?;
         self.commit_discovered(settings, discovered, &baseline)
@@ -688,12 +688,26 @@ impl Store {
             // A download can keep its output ID when the mapped path changes.
             // Only reuse a ledger hit if it still points at this playable row.
             let rel = relative(&root, &path).ok_or(ErrorCode::InvalidArgument)?;
-            if let Some(existing) = self.completion(candidate, &root_id, &rel)? {
-                if ids.iter().any(|id| id == &existing) {
-                    return Err(ErrorCode::InvalidArgument);
+            if let Some(existing) = self.completion(candidate)?
+                && let Some(row) = self.item_row(&existing)?
+                && row.available
+                && row.kind != "series"
+            {
+                if row.root_id == root_id && row.rel_path == rel {
+                    if ids.iter().any(|id| id == &existing) {
+                        return Err(ErrorCode::InvalidArgument);
+                    }
+                    ids.push(existing);
+                    continue;
                 }
-                ids.push(existing);
-                continue;
+                // The replacement may be a different film. Keep its predecessor's
+                // resume but stop advertising a vanished file immediately.
+                let previous = self.root_path_of(&row)?.join(&row.rel_path);
+                if !previous.is_file() {
+                    self.conn
+                        .execute("UPDATE items SET available = 0 WHERE id = ?1", [&existing])
+                        .map_err(|_| ErrorCode::Internal)?;
+                }
             }
             let settings = Settings {
                 probe: false,
@@ -781,7 +795,7 @@ impl Store {
         &mut self,
         settings: &Settings,
         discovered: Vec<RootScan>,
-        baseline: &HashSet<String>,
+        baseline: &ScanBaseline,
     ) -> Result<(), ErrorCode> {
         self.conn
             .execute_batch("SAVEPOINT arinn_scan")
@@ -846,7 +860,7 @@ impl Store {
         root: &Path,
         truncated: bool,
         files: Vec<DiskFile>,
-        baseline: &HashSet<String>,
+        baseline: &ScanBaseline,
     ) -> Result<(), ErrorCode> {
         let existing = self.load_root(root_id)?;
         let paired = pair_files(&existing, files);
@@ -858,6 +872,14 @@ impl Store {
         let mut metas = HashMap::new();
         let mut descriptions = HashMap::new();
         for (file, old) in paired {
+            // A concurrent remap can retain the UUID and fingerprint. Never
+            // let an older discovery put the old path or availability back.
+            if let Some(ref current) = old
+                && changed_during_scan(current, baseline)
+            {
+                rows.push(current.clone());
+                continue;
+            }
             let meta = (file.parsed.kind == Kind::Episode).then(|| SeriesMeta {
                 title: file.parsed.series_title.clone(),
                 has_year: file.parsed.series_has_year,
@@ -876,7 +898,7 @@ impl Store {
                 if !claimed.contains(&row.id) {
                     // An import during discovery or ffprobe is not in the
                     // discovery result. Keep that row instead of hiding it.
-                    if !baseline.contains(&row.id) {
+                    if changed_during_scan(row, baseline) {
                         rows.push(row.clone());
                         continue;
                     }
@@ -1101,24 +1123,15 @@ impl Store {
 
     /// The item a completed download output was imported as. ADR-0067 keys
     /// the ledger on (download provider, job id, output id).
-    fn completion(
-        &self,
-        candidate: &ImportCandidate,
-        root_id: &str,
-        rel: &str,
-    ) -> Result<Option<String>, ErrorCode> {
+    fn completion(&self, candidate: &ImportCandidate) -> Result<Option<String>, ErrorCode> {
         self.conn
             .query_row(
-                "SELECT items.id FROM import_ledger JOIN items ON items.id = import_ledger.item_id
-                 WHERE provider_id = ?1 AND job_id = ?2 AND completion_id = ?3
-                   AND items.root_id = ?4 AND items.rel_path = ?5 AND items.available = 1
-                   AND items.kind != 'series'",
+                "SELECT item_id FROM import_ledger
+                 WHERE provider_id = ?1 AND job_id = ?2 AND completion_id = ?3",
                 params![
                     candidate.source.provider_id,
                     candidate.source.local_id,
-                    candidate.completion_id,
-                    root_id,
-                    rel,
+                    candidate.completion_id
                 ],
                 |row| row.get(0),
             )
@@ -1158,14 +1171,14 @@ impl Store {
         self.load_filtered(root_id)
     }
 
-    fn item_ids(&self) -> Result<HashSet<String>, ErrorCode> {
+    fn scan_baseline(&self) -> Result<ScanBaseline, ErrorCode> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id FROM items")
+            .prepare("SELECT id, rel_path, available FROM items WHERE kind != 'series'")
             .map_err(|_| ErrorCode::Internal)?;
-        stmt.query_map([], |row| row.get(0))
+        stmt.query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))
             .map_err(|_| ErrorCode::Internal)?
-            .collect::<Result<HashSet<_>, _>>()
+            .collect::<Result<HashMap<_, _>, _>>()
             .map_err(|_| ErrorCode::Internal)
     }
 
@@ -1451,6 +1464,14 @@ fn contained(root: &Path, path: &Path) -> bool {
     path.starts_with(root)
 }
 
+type ScanBaseline = HashMap<String, (String, bool)>;
+
+fn changed_during_scan(row: &Row, baseline: &ScanBaseline) -> bool {
+    baseline
+        .get(&row.id)
+        .is_none_or(|(rel, available)| *rel != row.rel_path || *available != row.available)
+}
+
 struct RootScan {
     path: PathBuf,
     readable: bool,
@@ -1572,8 +1593,8 @@ fn attach_probes(
 }
 
 /// Walks and probes without holding `store`, then locks only to write the catalogue.
-/// Item ids recorded before the walk are the baseline: a row created while the
-/// lock is released, such as an import during ffprobe, is kept. Returns each
+/// Paths and availability captured before the walk protect rows created or
+/// remapped while the lock is released, including during ffprobe. Returns each
 /// configured root with whether it could be read: an unreadable root, such as
 /// an unmounted share, keeps its items as unavailable.
 pub fn scan_shared(
@@ -1582,7 +1603,7 @@ pub fn scan_shared(
 ) -> Result<Vec<(PathBuf, bool)>, ErrorCode> {
     let (baseline, mounts) = {
         let guard = store.lock().map_err(|_| ErrorCode::Internal)?;
-        (guard.item_ids()?, guard.mounts.clone())
+        (guard.scan_baseline()?, guard.mounts.clone())
     };
     let mounts = mounts.unwrap_or_else(MountTables::system);
     let mut discovered = discover(settings, &mounts);
@@ -2564,6 +2585,49 @@ mod tests {
                 .is_none()
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remapped_completion_survives_a_scan_started_before_the_move() {
+        let dir = std::env::temp_dir().join(format!("arinn-remap-{}", Uuid::new_v4()));
+        let root = dir.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let settings = Settings {
+            roots: vec![root.clone()],
+            probe: false,
+            ..Settings::default()
+        };
+        let mut store = Store::open(&dir.join("library.sqlite3")).unwrap();
+        store.use_mount_tables(MountTables::default());
+        store.scan(&settings).unwrap();
+        let original = root.join("Original.mkv");
+        let moved = root.join("Moved.mkv");
+        fs::write(&original, b"video").unwrap();
+        let mut candidate = ImportCandidate {
+            source: arinn_protocol::production::EntityRef {
+                provider_id: "downloads".into(),
+                capability: "download".into(),
+                local_id: "job".into(),
+            },
+            file_uri: uri::to_file_uri(&original).unwrap(),
+            completion_id: "output".into(),
+        };
+        let ids = store.import(std::slice::from_ref(&candidate)).unwrap();
+        store.set_progress(&ids[0], 12_000_000, -1, false).unwrap();
+        // Pause scan_shared exactly between discovery and commit.
+        let baseline = store.scan_baseline().unwrap();
+        let discovered = discover(&settings, &MountTables::default());
+        fs::rename(&original, &moved).unwrap();
+        candidate.file_uri = uri::to_file_uri(&moved).unwrap();
+        assert_eq!(store.import(std::slice::from_ref(&candidate)).unwrap(), ids);
+        store
+            .commit_discovered(&settings, discovered, &baseline)
+            .unwrap();
+        let source = store.launch(&ids[0]).unwrap();
+        assert_eq!(source.uri, candidate.file_uri);
+        assert_eq!(source.start_position_us, 12_000_000);
+        assert_eq!(store.snapshot().unwrap().1.len(), 1);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

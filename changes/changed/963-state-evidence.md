@@ -1,0 +1,1 @@
+- Updated the roadmap with verified playback and resume fixes and linked the remaining master review tasks.

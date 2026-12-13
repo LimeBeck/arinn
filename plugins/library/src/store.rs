@@ -1564,20 +1564,33 @@ fn discover(settings: &Settings, mounts: &MountTables) -> Vec<RootScan> {
         .collect()
 }
 
-fn pair_files(existing: &[Row], files: Vec<DiskFile>) -> Vec<(DiskFile, Option<Row>)> {
+fn pair_files(existing: &[Row], mut files: Vec<DiskFile>) -> Vec<(DiskFile, Option<Row>)> {
+    let paths: HashMap<_, _> = existing
+        .iter()
+        .filter(|row| row.kind != "series")
+        .map(|row| (row.rel_path.as_str(), row))
+        .collect();
+    // Pick the representative before assigning UUIDs. If two known paths
+    // become aliases, prefer the one that kept its file. Reserve path matches
+    // before considering renames and break ties independently of readdir order.
+    let priority = |file: &DiskFile| match paths.get(file.rel.as_str()) {
+        Some(row) if same_fingerprint(row, file) => 0,
+        Some(_) => 1,
+        None => 2,
+    };
+    files.sort_unstable_by(|a, b| {
+        priority(a)
+            .cmp(&priority(b))
+            .then_with(|| a.rel.cmp(&b.rel))
+    });
     let mut claimed = HashSet::new();
     let mut seen_inodes = HashSet::new();
     let mut paired = Vec::new();
     for file in files {
-        let by_path = existing.iter().find(|row| {
-            row.kind != "series" && row.rel_path == file.rel && !claimed.contains(&row.id)
-        });
-        let inode_taken = file.inode.is_some_and(|inode| {
-            seen_inodes.contains(&inode) || claimed_inode(existing, &claimed, Some(inode))
-        });
-        if by_path.is_none() && inode_taken {
+        if file.inode.is_some_and(|inode| !seen_inodes.insert(inode)) {
             continue;
         }
+        let by_path = paths.get(file.rel.as_str()).copied();
         let by_fp = by_path.cloned().or_else(|| {
             existing
                 .iter()
@@ -1588,11 +1601,8 @@ fn pair_files(existing: &[Row], files: Vec<DiskFile>) -> Vec<(DiskFile, Option<R
                 })
                 .cloned()
         });
-        if let Some(row) = by_fp.clone() {
+        if let Some(row) = &by_fp {
             claimed.insert(row.id.clone());
-        }
-        if let Some(inode) = file.inode {
-            seen_inodes.insert(inode);
         }
         paired.push((file, by_fp));
     }
@@ -1808,12 +1818,6 @@ fn same_fingerprint(row: &Row, file: &DiskFile) -> bool {
         && row.size == file.size
         && row.mtime_sec == Some(file.mtime_sec)
         && row.mtime_nsec == Some(file.mtime_nsec)
-}
-
-fn claimed_inode(existing: &[Row], claimed: &HashSet<String>, inode: Option<i64>) -> bool {
-    existing
-        .iter()
-        .any(|row| claimed.contains(&row.id) && row.inode.is_some() && row.inode == inode)
 }
 
 fn needs_probe(file: &DiskFile, old: Option<&Row>) -> bool {

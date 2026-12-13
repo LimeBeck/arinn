@@ -1,3 +1,4 @@
 - Replaying a completed download now checks the current output path. A renamed film keeps its position and a remapped output opens the matching item.
 - Seeking into the credits while paused keeps the chosen position in Continue, including after reopening the library.
 - A removed subtitle no longer prevents a downloaded video from appearing in the library.
+- The library shows one playable item when two existing paths become hard links to the same file.

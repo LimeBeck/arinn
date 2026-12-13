@@ -275,6 +275,84 @@ fn season_only_folders_form_one_series() {
 }
 
 #[test]
+fn hard_links_keep_one_resume_when_either_name_disappears() {
+    for remove_original in [true, false] {
+        let scratch = Scratch::new();
+        let root = scratch.path().join("root");
+        fs::create_dir(&root).unwrap();
+        let original = root.join("Film.mkv");
+        let alias = root.join("Alias.mkv");
+        fs::write(&original, b"film").unwrap();
+        fs::hard_link(&original, &alias).unwrap();
+        let scan = settings(&root, false, PathBuf::from("ffprobe"));
+        let mut store = open(&scratch);
+        store.scan(&scan).unwrap();
+        let items = store.snapshot().unwrap().1;
+        assert_eq!(items.len(), 1);
+        let id = &items[0].id;
+        store.set_progress(id, 18_000_000, -1, false).unwrap();
+        store.scan(&scan).unwrap();
+        assert_eq!(store.snapshot().unwrap().1.len(), 1);
+        drop(store);
+        let (removed, kept) = if remove_original {
+            (&original, &alias)
+        } else {
+            (&alias, &original)
+        };
+        fs::remove_file(removed).unwrap();
+        let mut store = open(&scratch);
+        store.scan(&scan).unwrap();
+        assert_eq!(store.snapshot().unwrap().1.len(), 1);
+        assert_eq!(store.resumes().unwrap().len(), 1);
+        let launch = store.launch(id).unwrap();
+        assert_eq!(launch.uri, file_uri(kept));
+        assert_eq!(launch.start_position_us, 18_000_000);
+    }
+}
+
+#[test]
+fn hard_links_converging_on_two_known_paths_keep_the_matching_item() {
+    let scratch = Scratch::new();
+    let root = scratch.path().join("root");
+    let other = scratch.path().join("other");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&other).unwrap();
+    let film = root.join("Original.mkv");
+    let alias = root.join("Alias.mkv");
+    fs::write(&film, b"film").unwrap();
+    fs::copy(&film, &alias).unwrap();
+    let timestamp = fs::metadata(&film).unwrap().modified().unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&alias)
+        .unwrap()
+        .set_modified(timestamp)
+        .unwrap();
+    fs::hard_link(&film, other.join("Separate.mkv")).unwrap();
+    let mut scan = settings(&root, false, PathBuf::from("ffprobe"));
+    scan.roots.push(other);
+    let mut store = open(&scratch);
+    store.scan(&scan).unwrap();
+    let items = store.snapshot().unwrap().1;
+    assert_eq!(items.len(), 3);
+    let id = &items.iter().find(|row| row.title == "Original").unwrap().id;
+    store.set_progress(id, 18_000_000, -1, false).unwrap();
+    fs::remove_file(&alias).unwrap();
+    fs::hard_link(&film, &alias).unwrap();
+    for _ in 0..2 {
+        store.scan(&scan).unwrap();
+        let items = store.snapshot().unwrap().1;
+        assert_eq!(items.iter().filter(|row| row.available).count(), 2);
+        assert!(
+            items
+                .iter()
+                .any(|row| row.available && row.title == "Separate")
+        );
+        assert_eq!(store.launch(id).unwrap().start_position_us, 18_000_000);
+    }
+}
+
+#[test]
 fn in_root_symlink_is_one_catalogue_item() {
     let scratch = Scratch::new();
     let root = scratch.path().join("root");

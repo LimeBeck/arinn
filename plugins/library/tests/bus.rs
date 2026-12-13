@@ -11,80 +11,17 @@ use arinn_protocol::{
         ImportCandidate, LibraryAdditionsProxy, LibraryHierarchyProxy, LibraryImportProxy,
         LibraryProviderProxy, LibraryResumeProxy, LibraryRootsProxy, RootState,
     },
-    production::{self, EntityRef, Registration, RegistrationReply},
+    production::{self, EntityRef},
     settings::ProviderSettingsProxy,
 };
 use std::{
     fs,
-    io::{BufRead, BufReader},
-    path::PathBuf,
-    process::{Child, Command, Stdio},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
-use zbus::{Connection, message::Header};
+use zbus::Connection;
 
-struct Bus(Child, String);
-impl Bus {
-    fn start() -> Self {
-        let mut child = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address=1"])
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("private dbus-daemon");
-        let mut address = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut address)
-            .unwrap();
-        Self(child, address.trim().into())
-    }
-    async fn connection(&self) -> Connection {
-        zbus::connection::Builder::address(self.1.as_str())
-            .unwrap()
-            .build()
-            .await
-            .unwrap()
-    }
-}
-impl Drop for Bus {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-#[derive(Clone, Default)]
-struct Daemon;
-#[zbus::interface(name = "org.arinn.Daemon1")]
-impl Daemon {
-    async fn register(
-        &self,
-        request: Registration,
-        #[zbus(header)] _header: Header<'_>,
-    ) -> production::Result<(RegistrationReply,)> {
-        assert_eq!(request.capabilities, vec!["library".to_string()]);
-        Ok((RegistrationReply {
-            epoch: "00000000-0000-4000-8000-000000000001".into(),
-            generation: "00000000-0000-4000-8000-000000000002".into(),
-            api_minor: 0,
-            max_body_bytes: 262144,
-            max_page_entries: 200,
-            max_operations: 32,
-        },))
-    }
-}
-
-fn scratch() -> PathBuf {
-    let path = std::env::temp_dir().join(format!(
-        "arinn-library-bus-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    ));
-    fs::create_dir_all(&path).unwrap();
-    path
-}
+mod support;
+use support::{Bus, Daemon, enter, scratch};
 
 async fn scenario() {
     let scratch = scratch();
@@ -524,42 +461,6 @@ async fn wait_item(
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-}
-
-fn enter(test: &str) -> bool {
-    if std::env::var_os("ARINN_LIBRARY_CHILD").is_some() {
-        return true;
-    }
-    let token = std::env::temp_dir().join(format!(
-        "arinn-library-token-{}-{}",
-        test,
-        std::process::id()
-    ));
-    fs::write(&token, "fixture-token").unwrap();
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", test, "--nocapture"])
-        .env("ARINN_LIBRARY_CHILD", "1")
-        .env("ARINN_PROVIDER_ID", "library")
-        .env("ARINN_PLUGIN_ID", "library")
-        .env("ARINN_PLUGIN_VERSION", "0.0.1")
-        .env("ARINN_TOKEN_FILE", &token)
-        .output()
-        .unwrap();
-    let _ = fs::remove_file(&token);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        !stderr.contains("QuietTitle")
-            && !stderr.contains("media-root")
-            && !stderr.contains("films-root")
-            && !stderr.contains("share-root"),
-        "stderr leaked a private name"
-    );
-    assert!(
-        output.status.success(),
-        "{}\n{stderr}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    false
 }
 
 #[test]

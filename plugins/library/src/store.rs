@@ -1596,8 +1596,9 @@ fn pair_files(existing: &[Row], mut files: Vec<DiskFile>) -> Vec<(DiskFile, Opti
     let priority = |file: &DiskFile| match paths.get(file.rel.as_str()) {
         Some(row) if row.available && same_fingerprint(row, file) => 0,
         Some(row) if row.available => 1,
-        Some(_) => 2,
-        None => 3,
+        Some(row) if same_fingerprint(row, file) => 2,
+        Some(_) => 3,
+        None => 4,
     };
     files.sort_unstable_by(|a, b| {
         priority(a)
@@ -1615,8 +1616,9 @@ fn pair_files(existing: &[Row], mut files: Vec<DiskFile>) -> Vec<(DiskFile, Opti
             .get(file.rel.as_str())
             .copied()
             .filter(|row| !claimed.contains(&row.id));
-        // A live path wins. An unavailable path may be the displaced alias,
-        // so consult the surviving file's fingerprint before restoring it.
+        // A live path wins. A remap or an offline root may have made both
+        // paths unavailable, so match the surviving file before reviving a
+        // displaced alias. All fingerprints here belong to this root.
         let matched = path
             .filter(|row| row.available)
             .or_else(|| {
@@ -1624,11 +1626,7 @@ fn pair_files(existing: &[Row], mut files: Vec<DiskFile>) -> Vec<(DiskFile, Opti
                     .get(&file.inode?)?
                     .iter()
                     .copied()
-                    .filter(|row| {
-                        !claimed.contains(&row.id)
-                            && (row.available || path.is_none() || row.rel_path == file.rel)
-                            && same_fingerprint(row, &file)
-                    })
+                    .filter(|row| !claimed.contains(&row.id) && same_fingerprint(row, &file))
                     .max_by_key(|row| (row.available, row.rel_path == file.rel))
             })
             .or(path);

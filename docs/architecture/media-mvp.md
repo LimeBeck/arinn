@@ -22,9 +22,9 @@ The library metadata and resume database is the provider's own state, not the co
 Within one root, a scan chooses one path for each inode, preferring the
 known path whose file fingerprint still matches. A second known path that
 now names the same file becomes unavailable and keeps its old history.
-When only the alias remains, scans and imports prefer a matching live file
-over an unavailable row that used to occupy that path. The remaining file
-keeps its resume position.
+When only the alias remains, scans and imports prefer a matching fingerprint
+in the same root over an unavailable row that used to occupy that path.
+This also applies after a remount or a changed download mapping.
 
 On a repeated completion the library validates the current file, configured
 root and containment before consulting the ledger. A hit must refer to an

@@ -325,10 +325,22 @@ fn importing_a_hard_link_does_not_restore_the_displaced_item() {
     check_converged_links(LinkUpdate::ImportBothPresent);
 }
 
+#[test]
+fn remapping_an_import_to_a_hard_link_preserves_history() {
+    check_converged_links(LinkUpdate::Remap);
+}
+
+#[test]
+fn hard_links_keep_the_matching_history_after_mount_recovery() {
+    check_converged_links(LinkUpdate::Remount);
+}
+
 enum LinkUpdate {
     Rescan,
     ImportAfterRemoval,
     ImportBothPresent,
+    Remap,
+    Remount,
 }
 
 fn check_converged_links(update: LinkUpdate) {
@@ -372,19 +384,34 @@ fn check_converged_links(update: LinkUpdate) {
         );
         assert_eq!(store.launch(id).unwrap().start_position_us, 18_000_000);
     }
+    let candidate = |path: &Path| ImportCandidate {
+        source: EntityRef {
+            provider_id: "downloads".into(),
+            capability: "download".into(),
+            local_id: "links".into(),
+        },
+        file_uri: file_uri(path),
+        completion_id: "output".into(),
+    };
+    if matches!(update, LinkUpdate::Remap) {
+        assert_eq!(
+            store.import(&[candidate(&film)]).unwrap(),
+            std::slice::from_ref(id)
+        );
+    }
+    if matches!(update, LinkUpdate::Remount) {
+        let away = scratch.path().join("away");
+        fs::rename(&root, &away).unwrap();
+        store.scan(&scan).unwrap();
+        fs::rename(&away, &root).unwrap();
+        store.scan(&scan).unwrap();
+        assert_eq!(store.launch(id).unwrap().start_position_us, 18_000_000);
+    }
     if !matches!(update, LinkUpdate::ImportBothPresent) {
         fs::remove_file(&film).unwrap();
     }
-    if !matches!(update, LinkUpdate::Rescan) {
-        let candidate = ImportCandidate {
-            source: EntityRef {
-                provider_id: "downloads".into(),
-                capability: "download".into(),
-                local_id: "links".into(),
-            },
-            file_uri: file_uri(&alias),
-            completion_id: "output".into(),
-        };
+    if !matches!(update, LinkUpdate::Rescan | LinkUpdate::Remount) {
+        let candidate = candidate(&alias);
         for _ in 0..2 {
             let ids = store.import(std::slice::from_ref(&candidate)).unwrap();
             assert_eq!(ids, std::slice::from_ref(id));

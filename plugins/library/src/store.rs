@@ -679,22 +679,22 @@ impl Store {
     fn import_inner(&mut self, candidates: &[ImportCandidate]) -> Result<Vec<String>, ErrorCode> {
         let mut ids = Vec::with_capacity(candidates.len());
         for candidate in candidates {
-            if let Some(existing) = self.completion(candidate)? {
+            let path = uri::path_from_uri(&candidate.file_uri)?;
+            if !path.is_file() {
+                return Err(ErrorCode::Unavailable);
+            }
+            let root = self.available_root_for(&path)?;
+            let root_id = self.root_id(&root)?;
+            // A download can keep its output ID when the mapped path changes.
+            // Only reuse a ledger hit if it still points at this playable row.
+            let rel = relative(&root, &path).ok_or(ErrorCode::InvalidArgument)?;
+            if let Some(existing) = self.completion(candidate, &root_id, &rel)? {
                 if ids.iter().any(|id| id == &existing) {
                     return Err(ErrorCode::InvalidArgument);
                 }
                 ids.push(existing);
                 continue;
             }
-            let path = uri::path_from_uri(&candidate.file_uri)?;
-            if !path.is_file() {
-                return Err(ErrorCode::Unavailable);
-            }
-            let root = self.available_root_for(&path)?;
-            if !contained(&root, &path) {
-                return Err(ErrorCode::InvalidArgument);
-            }
-            let root_id = self.root_id(&root)?;
             let settings = Settings {
                 probe: false,
                 recognition: self.configured_rules.clone(),
@@ -709,7 +709,9 @@ impl Store {
             self.conn
                 .execute(
                     "INSERT INTO import_ledger (provider_id, job_id, completion_id, item_id)
-                     VALUES (?1, ?2, ?3, ?4)",
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(provider_id, job_id, completion_id)
+                     DO UPDATE SET item_id = excluded.item_id",
                     params![
                         candidate.source.provider_id,
                         candidate.source.local_id,
@@ -1099,15 +1101,24 @@ impl Store {
 
     /// The item a completed download output was imported as. ADR-0067 keys
     /// the ledger on (download provider, job id, output id).
-    fn completion(&self, candidate: &ImportCandidate) -> Result<Option<String>, ErrorCode> {
+    fn completion(
+        &self,
+        candidate: &ImportCandidate,
+        root_id: &str,
+        rel: &str,
+    ) -> Result<Option<String>, ErrorCode> {
         self.conn
             .query_row(
-                "SELECT item_id FROM import_ledger
-                 WHERE provider_id = ?1 AND job_id = ?2 AND completion_id = ?3",
+                "SELECT items.id FROM import_ledger JOIN items ON items.id = import_ledger.item_id
+                 WHERE provider_id = ?1 AND job_id = ?2 AND completion_id = ?3
+                   AND items.root_id = ?4 AND items.rel_path = ?5 AND items.available = 1
+                   AND items.kind != 'series'",
                 params![
                     candidate.source.provider_id,
                     candidate.source.local_id,
-                    candidate.completion_id
+                    candidate.completion_id,
+                    root_id,
+                    rel,
                 ],
                 |row| row.get(0),
             )

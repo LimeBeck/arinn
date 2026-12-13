@@ -1,0 +1,1 @@
+- Replaying a completed download now checks the current output path. A renamed film keeps its position and a remapped output opens the matching item.

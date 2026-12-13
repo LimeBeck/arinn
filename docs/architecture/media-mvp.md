@@ -19,6 +19,13 @@ the catalogue through the SDK's atomic additions replacement (ADR-0118,
 
 The library metadata and resume database is the provider's own state, not the core's. A stable item UUID is stored in its SQLite database; matching inode/size/mtime helps detect renames only inside an available root and is not a global ID. An unavailable mount makes the root unavailable; films are never marked deleted because of it. That covers a root that cannot be read. Since [ADR-0115](../adr/0115-unmounted-share-root-is-unavailable.md) it also covers an empty root whose nearest `/etc/fstab` mount point has nothing mounted on it, or between it and the root, by `/proc/self/mountinfo`, compared in canonical form. That is the empty mount point a `nofail` NAS entry leaves behind. A folder with files, or a folder no fstab entry covers, keeps the readable test, so a folder the user empties stays available. An import under an unavailable root is refused rather than filed under an outer root. `ImportCompleted` skips a candidate that a scan would not catalogue, such as subtitles or an NFO file next to an episode, and returns ids for the media files only; a batch with no media file returns no ids, which the daemon shows as `unsupported`. A media file that vanishes or becomes unreadable during the import fails the batch as `Unavailable`, so it is retried (spec §7.5, #598). The completion ledger keys on the download provider, the job id and the output id ([ADR-0067](../adr/0067-download-wire-contract.md)), so two jobs whose outputs share an id, such as the same relative path in two torrents, import two items (#599). A ledger from before #599, keyed on the output id alone, is dropped when the database opens; a repeated import still finds its item by path. The provider never mounts anything. Symlinks outside configured roots are not followed automatically. "Remove from library" hides the entry and never deletes the file.
 
+On a repeated completion the library validates the current file, configured
+root and containment before consulting the ledger. A hit must refer to an
+available item at that relative path in the same root. A changed mapping
+goes through normal catalogue matching and updates the ledger in the same
+transaction. A rename within a root can retain the item's UUID and resume.
+A different mapped item keeps its own playback history.
+
 **Settings and root availability** ([#551](https://github.com/LimeBeck/arinn/issues/551), [ADR-0065](../adr/0065-provider-settings-contract.md), [ADR-0071](../adr/0071-settings-editor-contract.md)). The provider exports `ProviderSettings1`, so Settings › Media edits its values. The schema has three settings:
 
 - `roots`, *Library folders*: a `path` with `directory` and `multiple`, at most 64, default empty;

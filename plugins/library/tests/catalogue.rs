@@ -776,6 +776,118 @@ fn import_is_idempotent_per_completion_id() {
 }
 
 #[test]
+fn remapped_completion_tracks_a_rename_then_a_different_target() {
+    let scratch = Scratch::new();
+    let root = scratch.path().join("root");
+    fs::create_dir(&root).unwrap();
+    let settings = settings(&root, false, PathBuf::from("ffprobe"));
+    let mut store = open(&scratch);
+    store.scan(&settings).unwrap();
+    let original = root.join("Original.mkv");
+    let moved = root.join("Moved.mkv");
+    let replacement = root.join("Other.mkv");
+    let candidate = |path: &Path| ImportCandidate {
+        source: EntityRef {
+            provider_id: "downloads".into(),
+            capability: "download".into(),
+            local_id: "job-remap".into(),
+        },
+        file_uri: file_uri(path),
+        completion_id: "output".into(),
+    };
+    fs::write(&original, b"original").unwrap();
+    let first = store.import(&[candidate(&original)]).unwrap();
+    store
+        .set_progress(&first[0], 12_000_000, -1, false)
+        .unwrap();
+    let added = store.additions().unwrap();
+    fs::rename(&original, &moved).unwrap();
+    assert_eq!(store.import(&[candidate(&moved)]).unwrap(), first);
+    let source = store.launch(&first[0]).unwrap();
+    assert_eq!(source.uri, file_uri(&moved));
+    assert_eq!(source.start_position_us, 12_000_000);
+    assert_eq!(store.additions().unwrap(), added);
+    assert_eq!(store.snapshot().unwrap().1.len(), 1);
+    drop(store);
+
+    let mut store = open(&scratch);
+    store.scan(&settings).unwrap();
+    assert_eq!(store.import(&[candidate(&moved)]).unwrap(), first);
+    assert_eq!(
+        store.launch(&first[0]).unwrap().start_position_us,
+        12_000_000
+    );
+    fs::write(&replacement, b"unrelated").unwrap();
+    fs::remove_file(&moved).unwrap();
+    store.scan(&settings).unwrap();
+    let changed = store.import(&[candidate(&replacement)]).unwrap();
+    assert_ne!(first, changed);
+    let source = store.launch(&changed[0]).unwrap();
+    assert_eq!(source.uri, file_uri(&replacement));
+    assert_eq!(source.start_position_us, 0);
+    assert_eq!(store.import(&[candidate(&replacement)]).unwrap(), changed);
+    assert_eq!(
+        store
+            .snapshot()
+            .unwrap()
+            .1
+            .iter()
+            .filter(|i| i.available)
+            .count(),
+        1
+    );
+    drop(store);
+
+    let mut store = open(&scratch);
+    store.scan(&settings).unwrap();
+    assert_eq!(store.import(&[candidate(&replacement)]).unwrap(), changed);
+    assert_eq!(
+        store.launch(&changed[0]).unwrap().uri,
+        file_uri(&replacement)
+    );
+}
+
+#[test]
+fn remapped_completion_never_bypasses_root_or_file_checks() {
+    let scratch = Scratch::new();
+    let root = scratch.path().join("root");
+    fs::create_dir(&root).unwrap();
+    let mut store = open(&scratch);
+    let settings = settings(&root, false, PathBuf::from("ffprobe"));
+    store.scan(&settings).unwrap();
+    let video = root.join("Video.mkv");
+    fs::write(&video, b"video").unwrap();
+    let mut candidate = ImportCandidate {
+        source: EntityRef {
+            provider_id: "downloads".into(),
+            capability: "download".into(),
+            local_id: "job".into(),
+        },
+        file_uri: file_uri(&video),
+        completion_id: "output".into(),
+    };
+    let first = store.import(std::slice::from_ref(&candidate)).unwrap();
+    let offline = scratch.path().join("offline");
+    fs::rename(&root, &offline).unwrap();
+    store.scan(&settings).unwrap();
+    assert_eq!(
+        store.import(std::slice::from_ref(&candidate)),
+        Err(ErrorCode::Unavailable)
+    );
+    fs::rename(&offline, &root).unwrap();
+    assert_eq!(
+        store.import(std::slice::from_ref(&candidate)).unwrap(),
+        first
+    );
+    assert_eq!(store.launch(&first[0]).unwrap().uri, file_uri(&video));
+    let outside = scratch.path().join("Outside.mkv");
+    fs::write(&outside, b"outside").unwrap();
+    candidate.file_uri = file_uri(&outside);
+    assert_eq!(store.import(&[candidate]), Err(ErrorCode::InvalidArgument));
+    assert_eq!(store.launch(&first[0]).unwrap().uri, file_uri(&video));
+}
+
+#[test]
 fn imports_with_the_same_output_id_from_other_jobs_stay_distinct() {
     // Transmission output ids are "{index}-{path hash}", so two torrents
     // with the same relative path share one; the ledger keys on the

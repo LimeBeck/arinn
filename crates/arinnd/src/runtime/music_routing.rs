@@ -5,6 +5,17 @@
 use super::*;
 use arinn_protocol::music::{self, Command, MusicProviderProxy, Page, Query, State as MusicState};
 
+/// The provider's change signal, declared in `music-provider1.xml`; the
+/// shared proxy does not bind it yet.
+#[zbus::proxy(
+    interface = "org.arinn.MusicProvider1",
+    default_path = "/org/arinn/Provider1"
+)]
+trait MusicProviderEvents {
+    #[zbus(signal)]
+    fn state_changed(&self, generation: &str, revision: u64) -> zbus::Result<()>;
+}
+
 #[derive(Clone)]
 struct Cached {
     generation: String,
@@ -270,6 +281,22 @@ impl Core {
         Ok(())
     }
     pub(super) async fn watch_music(&self, id: String, owner: String, generation: String) {
+        // The shell still shows `position_us` from `GetActive`, so the poll
+        // keeps the cached position fresh until it follows the anchor
+        // (state synchronization step 3c).
+        self.watch_music_with_period(id, owner, generation, Duration::from_secs(1))
+            .await;
+    }
+    /// Follows a music provider: subscribe, read, cache, then announce a new
+    /// revision with `Daemon1.StateChanged` (ADR-0147, SY-02). A provider
+    /// signal is read at once; the poll is recovery for lost signals.
+    pub(super) async fn watch_music_with_period(
+        &self,
+        id: String,
+        owner: String,
+        generation: String,
+        period: Duration,
+    ) {
         let Ok(proxy) = MusicProviderProxy::builder(&self.connection)
             .destination(owner.as_str())
             .and_then(|b| b.path(production::PROVIDER_PATH))
@@ -277,6 +304,18 @@ impl Core {
             .build()
             .await
         else {
+            return;
+        };
+        let Ok(events) = MusicProviderEventsProxy::builder(&self.connection)
+            .destination(owner.as_str())
+            .and_then(|b| b.path(production::PROVIDER_PATH))
+            .unwrap()
+            .build()
+            .await
+        else {
+            return;
+        };
+        let Ok(mut changes) = events.receive_state_changed().await else {
             return;
         };
         let features = tokio::time::timeout(Duration::from_secs(3), proxy.features())
@@ -288,10 +327,18 @@ impl Core {
             && features
                 .iter()
                 .any(|f| f == arinn_protocol::assets::FEATURE_ASSETS);
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let mut known_revision = None;
+        let mut tick = tokio::time::interval(period);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tick.tick().await;
+            tokio::select! {
+                _=tick.tick()=>{},
+                event=changes.next()=>{
+                    let Some(event) = event else { return; };
+                    let Ok(args) = event.args() else { continue; };
+                    if !new_revision_hint(&generation, known_revision, args.generation, args.revision) { continue; }
+                }
+            }
             if self.music_identity(&id, &generation).await.as_deref() != Ok(owner.as_str()) {
                 return;
             }
@@ -312,9 +359,14 @@ impl Core {
                 return;
             }
             let before = observed(&p.info);
+            let mut signal = None;
             match result {
                 Ok(snapshot) if snapshot.revision < p.info.revision => {}
                 Ok(snapshot) => {
+                    if snapshot.revision != p.info.revision {
+                        signal = Some(snapshot.revision);
+                    }
+                    known_revision = Some(snapshot.revision);
                     p.info.revision = snapshot.revision;
                     p.info.backend_state = snapshot.backend.clone();
                     self.music.cache(&id, &generation, &owner, snapshot).await;
@@ -332,6 +384,11 @@ impl Core {
             }
             let changed = observed(&p.info) != before;
             drop(state);
+            if let Some(revision) = signal
+                && let Ok(emitter) = SignalEmitter::new(&self.connection, production::PATH)
+            {
+                let _ = Daemon::state_changed(&emitter, &id, "music", &generation, revision).await;
+            }
             if changed {
                 self.changed().await;
             }

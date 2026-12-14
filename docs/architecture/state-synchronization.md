@@ -24,11 +24,11 @@ State crosses three process boundaries: an external application or service → p
 
 | Model | Interfaces |
 | --- | --- |
-| Provider generation + revision, aggregated through `Daemon1.StateChanged(provider, capability, generation, revision)` | `Application1`, `Browser1`, `Media1`, `Library1` and its sub-interfaces, `Downloads1` |
+| Provider generation + revision, aggregated through `Daemon1.StateChanged(provider, capability, generation, revision)` | `Application1`, `Browser1`, `Media1`, `Library1` and its sub-interfaces, `Downloads1`, `Music1` (since step 3b: the daemon reads a music provider as soon as it signals and announces each new revision; it still re-reads every second until the shell follows the position anchor in step 3c) |
 | Epoch + revision in the read and in `Changed(epoch, revision)` | `SystemStatus1`, `Background1`, `MediaAssociation1`, `ReturnAssociation1`; `WebShortcutIcons1` has epoch and revision without a signal |
 | Revision only, `Changed(revision)` | `Favorites1`, `WebShortcuts1`; `MusicPins1` has a revision without a signal |
 | Signal without revision | `Daemon1.Changed` (status; the read carries a revision since step 1d, the signal none), `Daemon1.ProvidersChanged`, `Browse1.RecentChanged`, `Settings1.SettingsChanged(provider)`, `MediaWindow1.Changed(generation)`, `Operation1.Changed` |
-| Pull only | `Music1`, `MusicController1`, `SystemControl1` |
+| Pull only | `MusicController1` (its active session follows `Music1` revisions since step 3b), `SystemControl1` |
 
 ### Confirmed defects
 
@@ -92,8 +92,8 @@ Each step is one or more ordinary tasks (one issue, one branch, one pull request
 | 1e | SY-10: desktop provider keeps the last good catalogue on discovery failure; reporting a degraded backend needs an SDK change and is not included | No | 0 | Done in [#921](https://github.com/LimeBeck/arinn/pull/921) |
 | 1f | SY-12: map provider `Internal` to `Internal` | No | 0; a trivial test-file merge with 1c | Done in [#921](https://github.com/LimeBeck/arinn/pull/921) |
 | 2 | `PublishedStateClient` and its tests; migrate `DownloadCatalog`, then one catalogue per pull request (media, library, browser, settings, browse, return association, system status, backend status) | No | 0 | In progress: `PublishedStateClient` and `DownloadCatalog` done in [#929](https://github.com/LimeBeck/arinn/pull/929); the other catalogues not started |
-| 3a | Music state signals in the SDK and the music protocol document; position as anchor | Yes (SDK, pre-stable music protocol) | 0; owner decision 2 | In review in [#935](https://github.com/LimeBeck/arinn/pull/935) |
-| 3b | Daemon music watcher on the shared pattern with `Daemon1.StateChanged` for `music` | No | 3a | Not started |
+| 3a | Music state signals in the SDK and the music protocol document; position as anchor | Yes (SDK, pre-stable music protocol) | 0; owner decision 2 | Done in [#935](https://github.com/LimeBeck/arinn/pull/935) |
+| 3b | Daemon music watcher on the shared pattern with `Daemon1.StateChanged` for `music` | No | 3a | In review in [#936](https://github.com/LimeBeck/arinn/pull/936) |
 | 3c | `MusicCatalog` and `MusicRoom` on `PublishedStateClient`; polling timers removed except recovery | No | 2, 3b | Not started |
 | 4a | Operation visibility: additive `Operation1` method and SDK command results with the published revision | Yes | 3a merged | Not started |
 | 4b | `CommandTracker` in the shell; remove timed post-command reads | No | 2, 4a | Not started |

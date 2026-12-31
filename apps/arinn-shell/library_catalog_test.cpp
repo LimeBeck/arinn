@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <QFile>
 #include "asset_images.h"
 #include "main_qml_test_support.h"
 #include "library_catalog.h"
@@ -606,6 +607,9 @@ class LibraryCatalogTest : public QObject {
   Q_OBJECT
 private slots:
   void initTestCase() {
+    const auto brand = QStringLiteral(":/brand/arinn-mark.svg");
+    QVERIFY(QFile::exists(brand));
+    QVERIFY(!QImage(brand).isNull());
     qDBusRegisterMetaType<FolderWire>();
     qDBusRegisterMetaType<FolderMemberWire>();
     qDBusRegisterMetaType<CollectionWire>();

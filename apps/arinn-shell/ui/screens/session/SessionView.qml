@@ -16,6 +16,7 @@ FocusScope {
 
     // ready shows the session. empty and unavailable (and anything else) do not.
     property string sessionState: "ready"
+    property string sessionId: ""
     property string title: ""
     property string subtitle: ""
     property string playbackState: "stopped"
@@ -149,14 +150,14 @@ FocusScope {
         else if (name === "previous") previousRequested();
         else if (name === "stop") stopRequested();
     }
-    function nudgeSeek(direction) {
-        if (!allows("seek")) return;
-        const current = isFinite(positionUs) && positionUs > 0 ? positionUs : 0;
-        let target = current + direction * 10000000;
-        if (target < 0) target = 0;
-        if (isFinite(durationUs) && durationUs > 0 && target > durationUs) target = durationUs;
-        if (target === current) return;
-        seekRequested(target);
+    Ui.SeekSteps {
+        id: seekSteps
+        sessionId: root.sessionId
+        available: root.visible && root.enabled && root.allows("seek")
+        failed: root.operationFailed
+        position: root.positionUs / 1000000
+        duration: root.durationUs / 1000000
+        onRequested: seconds => root.seekRequested(Math.round(seconds * 1000000))
     }
     function restore() {
         if (!visible || !enabled)
@@ -167,11 +168,11 @@ FocusScope {
         }
         const button = preferredButton();
         if (button) Ui.Focus.take(button);
-        else Ui.Focus.take(seekTrack);
+        else Ui.Focus.take(root);
     }
     function keepFocus() {
         if (!hasSession) return;
-        if (seekTrack.activeFocus) return;
+        if (seekTrack.activeFocus && allows("seek")) return;
         const row = visualButtons();
         for (let i = 0; i < row.length; ++i)
             if (row[i].activeFocus && row[i].enabled) return;
@@ -196,11 +197,11 @@ FocusScope {
         Ui.InputMode.keyPressed();
         if (!hasSession) return;
         if (seekTrack.activeFocus && (key === Qt.Key_Left || key === Qt.Key_Right)) {
-            nudgeSeek(key === Qt.Key_Left ? -1 : 1);
+            seekSteps.nudge(key === Qt.Key_Left ? -10 : 10);
             return;
         }
         if (key === Qt.Key_Up) {
-            if (!seekTrack.activeFocus) {
+            if (!seekTrack.activeFocus && allows("seek")) {
                 const row = visualButtons();
                 for (let i = 0; i < row.length; ++i)
                     if (row[i].activeFocus) actionAnchor = row[i];
@@ -320,6 +321,7 @@ FocusScope {
                         }
                         Ui.UiText {
                             objectName: "sessionTitle"
+                            textFormat: Text.PlainText
                             width: parent.width
                             text: root.title
                             role: "title"
@@ -328,6 +330,7 @@ FocusScope {
                         }
                         Ui.UiText {
                             objectName: "sessionSubtitle"
+                            textFormat: Text.PlainText
                             width: parent.width
                             text: root.subtitle
                             role: "body"
@@ -349,14 +352,14 @@ FocusScope {
                     objectName: "seekTrack"
                     width: parent.width
                     height: 88
-                    enabled: root.hasSession
-                    opacity: root.allows("seek") ? 1 : 0.4
+                    enabled: root.allows("seek")
+                    opacity: enabled ? 1 : 0.4
                     Accessible.role: Accessible.Slider
                     Accessible.name: qsTr("Seek")
                     Keys.onPressed: event => root.acceptBack(event)
                     Ui.UiText {
-                        text: qsTr("Seek")
-                        role: "meta"
+                        text: seekTrack.activeFocus ? qsTr("Left/Right — 10 seconds") : qsTr("Seek")
+                        role: seekTrack.activeFocus ? "control" : "meta"
                         color: Ui.Theme.textSecondary
                     }
                     Ui.UiText {
@@ -379,7 +382,15 @@ FocusScope {
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
+                        height: seekTrack.activeFocus ? 14 : 6
                         value: root.progressFraction
+                        Rectangle {
+                            visible: seekTrack.activeFocus
+                            width: 32; height: 32; radius: 16
+                            anchors.verticalCenter: parent.verticalCenter
+                            x: (parent.width - width) * parent.fraction
+                            color: Ui.Theme.textPrimary
+                        }
                     }
                 }
 

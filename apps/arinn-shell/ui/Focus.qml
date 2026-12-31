@@ -12,6 +12,14 @@ import QtQuick
 // refuses such items: a screen that is not on display cannot take focus,
 // and the screen on display keeps it.
 QtObject {
+    // Keep identity across a reorder. If the selected entry disappeared,
+    // prefer its previous neighbour, then the first remaining entry (§6.1).
+    function indexAfterChange(entries, id, previous) {
+        if (!entries || !entries.length) return -1;
+        const found = id ? entries.findIndex(entry => entry && String(entry.id) === id) : -1;
+        return found >= 0 ? found : Math.max(0, Math.min(entries.length - 1, previous - (id ? 1 : 0)));
+    }
+
     // Moves active focus to item when it can hold it. Returns whether it did.
     function take(item, reason) {
         // `visible` and `enabled` read the effective state, which includes

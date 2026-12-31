@@ -90,7 +90,7 @@ FocusScope {
     height: shelf ? 137 : cellHeight + 84
 
     function available(index) {
-        return index >= 0 && index < count && shown[index].enabled !== false;
+        return index >= 0 && index < shown.length && shown[index].enabled !== false;
     }
     function focusIndex(index) {
         index = Math.min(Math.max(index, 0), count - 1);
@@ -108,12 +108,9 @@ FocusScope {
     }
     function restore() { return focusIndex(selectedIndex); }
     function reconcile() {
-        const previous = selectedIndex;
-        const found = shown.findIndex(entry => entry.id === selectedId);
-        selectedIndex = found >= 0 ? found : Math.max(0, previous - 1);
         if (activeFocus) {
-            const card=cards.itemAt(selectedIndex);
-            if(found>=0 && card && card.item && (card.item.activeFocus || card.item.focusWithin===true))return;
+            const card = cards.itemAt(selectedIndex);
+            if (card && card.item && (card.item.activeFocus || card.item.focusWithin === true)) return;
             if (!restore()) focusLost();
         }
     }
@@ -142,10 +139,12 @@ FocusScope {
             if (at < 0) keyModel.insert(i, {key: keys[i]});
             else if (at !== i) keyModel.move(at, i, 1);
         }
-        shown = entries;
+        // A QVariantList property is a live sequence in QML. Keep a
+        // snapshot so the next comparison sees the previous card IDs.
+        shown = Array.from(entries);
         // The focused card may have moved; D-pad steps from its new place.
-        const found = shown.findIndex(entry => entry.id === selectedId);
-        if (found >= 0) selectedIndex = found;
+        selectedIndex = Math.max(0, Focus.indexAfterChange(shown, selectedId, selectedIndex));
+        if (selectedId && shown.length) selectedId = String(shown[selectedIndex].id);
         Qt.callLater(reconcile);
     }
     onEntriesChanged: sync()

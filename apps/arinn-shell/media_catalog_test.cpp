@@ -232,6 +232,8 @@ public:
   int timelineReads = 0;
   int thumbnailReads = 0;
   bool rejectFeatures = false;
+  bool rejectSessions = false;
+  bool rejectTracks = false;
   bool thumbnailUnsupported = false;
   QStringList features;
   bool windowReady = true;
@@ -305,6 +307,11 @@ public:
       body.endStructure();
     } else if (message.member() == QLatin1String("GetSessions")) {
       ++sessionReads;
+      if (rejectSessions) {
+        bus.send(message.createErrorReply(QStringLiteral("org.arinn.Error1.Timeout"),
+                                          QStringLiteral("Timeout")));
+        return true;
+      }
       const auto token = message.arguments().value(0).toString();
       QList<SessionWire> rows;
       QString next;
@@ -390,6 +397,11 @@ public:
       return true;
     } else if (message.member() == QLatin1String("ListTracks")) {
       ++trackReads;
+      if (rejectTracks) {
+        bus.send(message.createErrorReply(QStringLiteral("org.arinn.Error1.Timeout"),
+                                          QStringLiteral("Timeout")));
+        return true;
+      }
       lastGeneration = message.arguments().value(0).toString();
       lastLocal = message.arguments().value(1).toString();
       body.beginArray(QMetaType::fromType<TrackWire>());
@@ -1041,6 +1053,9 @@ private slots:
     QVERIFY(daemon.commands.isEmpty());
   }
   void initTestCase() {
+    const auto brand = QStringLiteral(":/brand/arinn-mark.svg");
+    QVERIFY(QFile::exists(brand));
+    QVERIFY(!QImage(brand).isNull());
     qDBusRegisterMetaType<WindowWire>();
     qDBusRegisterMetaType<LinkWire>();
     qDBusRegisterMetaType<ContentWire>();
@@ -1568,6 +1583,74 @@ private slots:
     QVERIFY(bannerText);
     QCOMPARE(bannerText->property("text").toString(),
              QStringLiteral("That control is not available."));
+  }
+  void transientReadKeepsRowsUntilRecoveryOrOwnerLoss() {
+    MediaDaemon daemon;
+    daemon.page1 = {session(QStringLiteral("live"), QStringLiteral("Before"),
+                            QStringLiteral("paused"), 10, monotonicUs(), -1,
+                            {QStringLiteral("play")})};
+    auto bus = QDBusConnection::sessionBus();
+    QVERIFY(bus.registerService(QStringLiteral("org.arinn.Daemon1")));
+    QVERIFY(bus.registerVirtualObject(QStringLiteral("/org/arinn"), &daemon,
+                                      QDBusConnection::SubPath));
+    MediaCatalog catalog;
+    QTRY_COMPARE(catalog.sessionTitle(), QStringLiteral("Before"));
+    const auto id = catalog.selectedId();
+    daemon.rejectSessions = true;
+    catalog.refresh();
+    QTRY_VERIFY(catalog.stale());
+    QCOMPARE(catalog.selectedId(), id);
+    QCOMPARE(catalog.continueEntries().size(), 1);
+    QVERIFY(catalog.sessionEntries().first().toMap().value("stale").toBool());
+    QVERIFY(catalog.sessionActions().isEmpty());
+    catalog.play();
+    catalog.sessionAction(id, QStringLiteral("play"));
+    QCOMPARE(catalog.operationState(), QStringLiteral("Unavailable"));
+    daemon.rejectSessions = false;
+    daemon.page1[0].title = QStringLiteral("Recovered");
+    QTRY_COMPARE(catalog.sessionTitle(), QStringLiteral("Recovered"));
+    QVERIFY(!catalog.stale());
+    QVERIFY(daemon.commands.isEmpty());
+    const auto saved = daemon.page1;
+    daemon.page1.clear();
+    catalog.refresh();
+    QTRY_COMPARE(catalog.sessionState(), QStringLiteral("empty"));
+    QVERIFY(catalog.sessionEntries().isEmpty());
+    daemon.page1 = saved;
+    catalog.refresh();
+    QTRY_COMPARE(catalog.selectedId(), id);
+    QVERIFY(bus.unregisterService(QStringLiteral("org.arinn.Daemon1")));
+    QTRY_VERIFY(catalog.sessionEntries().isEmpty());
+    QVERIFY(catalog.selectedId().isEmpty());
+  }
+
+  void trackReadFailureKeepsLabelsAndDisablesSelection() {
+    MediaDaemon daemon;
+    daemon.features = {QStringLiteral("MediaTracks1")};
+    daemon.page1 = {session(QStringLiteral("live"), QStringLiteral("Piece"),
+                            QStringLiteral("paused"), 10, monotonicUs(), -1,
+                            {QStringLiteral("play")})};
+    daemon.tracks = {TrackWire{QStringLiteral("a1"), QStringLiteral("audio"),
+                               QStringLiteral("eng"), {}, {}, 2, true, false}};
+    auto bus = QDBusConnection::sessionBus();
+    QVERIFY(bus.registerService(QStringLiteral("org.arinn.Daemon1")));
+    QVERIFY(bus.registerVirtualObject(QStringLiteral("/org/arinn"), &daemon,
+                                      QDBusConnection::SubPath));
+    MediaCatalog catalog;
+    QTRY_COMPARE(catalog.audioTrackId(), QStringLiteral("a1"));
+    daemon.rejectTracks = true;
+    ++daemon.page1Revision;
+    catalog.refresh();
+    QTRY_VERIFY(catalog.tracksStale());
+    QCOMPARE(catalog.audioTracks().size(), 1);
+    catalog.selectAudio(QStringLiteral("a1"));
+    QCOMPARE(catalog.operationState(), QStringLiteral("Unsupported"));
+    daemon.rejectTracks = false;
+    daemon.tracks.clear();
+    catalog.refresh();
+    QTRY_VERIFY(!catalog.tracksStale());
+    QVERIFY(catalog.audioTracks().isEmpty());
+    QVERIFY(daemon.extensionCommands.isEmpty());
   }
   void stateChangedRefreshesWithoutAFastPoll() {
     MediaDaemon daemon;

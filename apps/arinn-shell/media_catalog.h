@@ -6,6 +6,7 @@
 
 #pragma once
 #include "flow_trace.h"
+#include "published_state_client.h"
 #include <QObject>
 #include <QStringList>
 #include <QTimer>
@@ -24,6 +25,8 @@ class MediaCatalog : public QObject {
   // sessions (spec §5.7). Continue's untitled rule (§5.1) is not applied.
   Q_PROPERTY(QVariantList sessionEntries READ sessionEntries NOTIFY
                  sessionEntriesChanged)
+  Q_PROPERTY(bool stale READ stale NOTIFY sessionChanged)
+  Q_PROPERTY(bool tracksStale READ tracksStale NOTIFY tracksChanged)
   Q_PROPERTY(QString sessionState READ sessionState NOTIFY sessionChanged)
   Q_PROPERTY(QString sessionTitle READ sessionTitle NOTIFY sessionChanged)
   Q_PROPERTY(QString sessionSubtitle READ sessionSubtitle NOTIFY sessionChanged)
@@ -55,6 +58,8 @@ public:
   QVariantList continueEntries() const { return m_continue; }
   QVariantList sessionEntries() const { return m_sessionEntries; }
   QString sessionState() const;
+  bool stale() const;
+  bool tracksStale() const { return m_tracksStale; }
   QString sessionTitle() const;
   QString sessionSubtitle() const;
   QString playbackState() const;
@@ -151,6 +156,7 @@ private:
     QStringList wireActions;
     QStringList features;
     quint64 revision = 0;
+    bool stale = false;
   };
   struct TrackRow {
     QString id;
@@ -166,7 +172,9 @@ private:
     qint64 endUs = 0;
   };
   struct Catalog;
-  void refreshStatus(const QString &owner, quint64 epoch);
+  using Read = PublishedStateClient::Read;
+  void readOwner(Read read);
+  void refreshStatus(const QString &owner, Read read);
   void readProviders(const std::shared_ptr<Catalog> &catalog,
                      const QString &token = {});
   void readFeatures(const std::shared_ptr<Catalog> &catalog, int index);
@@ -239,10 +247,10 @@ private:
   SessionRow m_releaseRow;
   quint64 m_releaseEpoch = 0;
   quint64 m_presentationTicket = 0;
-  bool m_connected = false, m_loaded = false, m_snapshotError = false,
-       m_refreshing = false, m_dirty = false;
+  PublishedStateClient *m_state = nullptr;
+  bool m_connected = false;
+  bool m_committed = false;
   quint64 m_epoch = 0, m_commandTicket = 0;
-  QTimer m_timer;
   QTimer m_clock;
   QTimer m_thumbnailTimer;
   QList<TrackRow> m_tracks;
@@ -250,7 +258,10 @@ private:
   QVariantList m_chapters;
   QString m_subtitleOffId;
   QString m_thumbnail;
-  QString m_boundSessionId;
+  QString m_boundSessionId, m_boundGeneration;
+  bool m_tracksStale = false;
+  bool m_timelineStale = false;
+  QTimer m_extensionRetry;
   quint64 m_loadedRevision = 0;
   quint64 m_loadingRevision = 0;
   quint64 m_extensionEpoch = 0;

@@ -101,6 +101,7 @@ private:
                        bool refsValid);
   QVariantList m_jobs;
   QList<Row> m_rows;
+  QHash<QString, qsizetype> m_rowIndex;
   // What the last catalogChanged announced, so that an unchanged reload
   // stays silent (#441).
   QList<Row> m_publishedRows;

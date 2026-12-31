@@ -48,8 +48,11 @@ FocusScope {
     property bool canPrevious: false
     property bool canNext: false
     property string sheetKind: "" // "", audio, subtitles
-    property int audioIndex: 0
-    property int subtitleIndex: 0
+    property string sessionId: ""
+    property bool operationFailed: false
+    property string sheetId: ""
+    property int sheetIndex: -1
+    readonly property int audioIndex: sheetKind === "audio" ? sheetIndex : -1
     readonly property int seekStepSeconds: 10
     readonly property bool transportReady: playbackState === "ready"
     readonly property bool timelineFocused: osdFocus === "timeline" && sheetKind === ""
@@ -179,24 +182,14 @@ FocusScope {
         return qsTr("Track")
     }
 
-    function selectedIndex(tracks, count, selectedId) {
-        for (let i = 0; i < count; i++) {
-            if (tracks[i] && String(tracks[i].id) === selectedId)
-                return i
-        }
-        return 0
-    }
-
-    function clampedSeek(deltaSeconds) {
-        let next = Number(position) + deltaSeconds
-        if (!isFinite(next))
-            next = 0
-        if (next < 0)
-            next = 0
-        const span = Number(duration)
-        if (isFinite(span) && span > 0 && next > span)
-            next = span
-        return next
+    Ui.SeekSteps {
+        id: seekSteps
+        sessionId: root.sessionId
+        available: root.visible && root.enabled && root.transportReady && root.seekSupported
+        failed: root.operationFailed
+        position: root.position
+        duration: root.duration
+        onRequested: seconds => root.seek(seconds)
     }
 
     function formatTime(seconds) {
@@ -226,12 +219,6 @@ FocusScope {
         if (!isFinite(seconds))
             return 0
         return Math.max(0, Math.min(1, seconds / duration))
-    }
-
-    function trackAt(tracks, index, count) {
-        if (count <= 0)
-            return null
-        return tracks[Math.max(0, Math.min(index, count - 1))]
     }
 
     function sheetTrack(index) {
@@ -277,28 +264,34 @@ FocusScope {
         osdFocus = order[Math.max(0, Math.min(order.length - 1, index + delta))]
     }
 
-    function moveSheet(delta) {
-        if (sheetKind === "audio" && audioCount > 0)
-            audioIndex = Math.max(0, Math.min(audioIndex + delta, audioCount - 1))
-        else if (sheetKind === "subtitles" && subtitleCount > 0)
-            subtitleIndex = Math.max(0, Math.min(subtitleIndex + delta, subtitleCount - 1))
-    }
-
-    function confirmSheet() {
-        if (sheetKind === "audio") {
-            const track = trackAt(audioTracks, audioIndex, audioCount)
-            if (!track || track.id === undefined || String(track.id) === "")
-                return
-            selectAudio(String(track.id))
-        } else if (sheetKind === "subtitles") {
-            const track = trackAt(subtitleTracks, subtitleIndex, subtitleCount)
-            if (!track || track.id === undefined || String(track.id) === "")
-                return
-            selectSubtitle(String(track.id))
-        } else {
+    function selectRow(index) {
+        const track = sheetTrack(index)
+        if (!track) {
+            sheetKind = ""
             return
         }
+        sheetId = String(track.id)
+        sheetIndex = index
+        sheetTracks.currentIndex = index
+    }
+    function reconcileSheet() {
+        if (sheetKind === "") return
+        // A derived count or array binding may still hold the previous
+        // snapshot while its change handler is running.
+        const entries = sheetKind === "audio" ? audioTracks : subtitleTracks
+        selectRow(Ui.Focus.indexAfterChange(entries, sheetId, sheetIndex))
+    }
+    function moveSheet(delta) {
+        selectRow(Math.max(0, Math.min(sheetIndex + delta, openSheetCount - 1)))
+    }
+    function confirmSheet() {
+        const track = sheetTrack(sheetTracks.currentIndex)
+        if (!track || !track.id || String(track.id) !== sheetId) return
+        const kind = sheetKind
+        const id = sheetId
         sheetKind = ""
+        if (kind === "audio") selectAudio(id)
+        else if (kind === "subtitles") selectSubtitle(id)
     }
 
     function onHome() {
@@ -345,10 +338,8 @@ FocusScope {
         } else if (osdFocus === "next" && canNext) {
             next()
         } else if (tracksSupported && osdFocus === "audio" && audioListAvailable) {
-            audioIndex = selectedIndex(audioTracks, audioCount, audioTrackId)
             sheetKind = "audio"
         } else if (tracksSupported && osdFocus === "subtitles" && subtitleListAvailable) {
-            subtitleIndex = selectedIndex(subtitleTracks, subtitleCount, subtitleTrackId)
             sheetKind = "subtitles"
         }
         armIdle()
@@ -364,7 +355,7 @@ FocusScope {
         }
         if (!osdVisible || osdFocus === "timeline") {
             if (seekSupported)
-                seek(clampedSeek(delta * seekStepSeconds))
+                seekSteps.nudge(delta * seekStepSeconds)
             if (!osdVisible)
                 showTimeline()
             else
@@ -462,8 +453,10 @@ FocusScope {
     Keys.onPressed: event => handleKey(event)
     onPlayingChanged: armIdle()
     onOsdVisibleChanged: {
-        if (!osdVisible)
+        if (!osdVisible) {
             sheetKind = ""
+            seekSteps.reset()
+        }
         armIdle()
     }
     onPlaybackStateChanged: armIdle()
@@ -472,7 +465,15 @@ FocusScope {
     // launch without input (#245).
     onTransportReadyChanged: armIdle()
     onOsdIdleMsChanged: armIdle()
-    onSheetKindChanged: armIdle()
+    onSessionIdChanged: sheetKind = ""
+    onAudioTracksChanged: if (sheetKind === "audio") reconcileSheet()
+    onSubtitleTracksChanged: if (sheetKind === "subtitles") reconcileSheet()
+    onSheetKindChanged: {
+        sheetIndex = -1
+        sheetId = sheetKind === "audio" ? audioTrackId : subtitleTrackId
+        reconcileSheet()
+        armIdle()
+    }
     // A button that goes away hands its focus to play/pause.
     onCanPreviousChanged: if (!canPrevious && osdFocus === "previous") osdFocus = "playpause"
     onCanNextChanged: if (!canNext && osdFocus === "next") osdFocus = "playpause"
@@ -925,7 +926,8 @@ FocusScope {
                             highlightMoveDuration: 0
                             highlightResizeDuration: 0
                             model: root.openSheetCount
-                            currentIndex: root.sheetKind === "audio" ? root.audioIndex : root.subtitleIndex
+                            onCountChanged: if (root.sheetIndex >= 0 && root.sheetIndex < count)
+                                currentIndex = root.sheetIndex
                             delegate: Rectangle {
                                 id: sheetRow
                                 objectName: "sheetRow"

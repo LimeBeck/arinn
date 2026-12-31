@@ -227,6 +227,7 @@ DownloadCatalog::DownloadCatalog(QObject *parent)
                      });
   connect(m_state, &PublishedStateClient::reset, this, [this] {
     m_rows.clear();
+    m_rowIndex.clear();
     m_busy.clear();
     m_failures.clear();
     publish();
@@ -304,10 +305,8 @@ bool DownloadCatalog::validRow(const Row &row, const QStringList &outputs,
 }
 
 const DownloadCatalog::Row *DownloadCatalog::findId(const QString &id) const {
-  for (const auto &row : m_rows)
-    if (row.id == id)
-      return &row;
-  return nullptr;
+  const auto index = m_rowIndex.value(id, -1);
+  return index < 0 ? nullptr : &m_rows.at(index);
 }
 
 void DownloadCatalog::publish() {
@@ -751,7 +750,10 @@ void DownloadCatalog::finishCatalog(const std::shared_ptr<Catalog> &catalog,
   if (catalog->providers.isEmpty() ||
       (everyBackendDown && catalog->rows.isEmpty() && catalog->failed == 0)) {
     // No download service, or none that can answer: service unavailable.
-    m_state->absent(read, [this] { m_rows.clear(); });
+    m_state->absent(read, [this] {
+      m_rows.clear();
+      m_rowIndex.clear();
+    });
   } else if (everyProviderFailed) {
     m_state->failed(read, catalog->unavailable >= catalog->providers.size()
                               ? QStringLiteral("Unavailable")
@@ -784,6 +786,10 @@ void DownloadCatalog::commit(const Catalog &catalog) {
       }
   }
   m_rows = rows;
+  m_rowIndex.clear();
+  m_rowIndex.reserve(rows.size());
+  for (qsizetype i = 0; i < rows.size(); ++i)
+    m_rowIndex.insert(rows.at(i).id, i);
   // A failure message lasts until its download changes state; a command
   // for another provider generation no longer describes this row.
   for (auto it = m_failures.begin(); it != m_failures.end();) {

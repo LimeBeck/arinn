@@ -831,6 +831,7 @@ FocusScope {
                             Ui.UiText {
                                 id: titleText
                                 objectName: "title-" + modelData.id
+                                textFormat: Text.PlainText
                                 width: textCol.width
                                 text: root.displayTitle(modelData)
                                 role: "section"
@@ -848,6 +849,7 @@ FocusScope {
                                 // On screen · Sound"); a long domain is elided first.
                                 Ui.UiText {
                                     objectName: "sub-" + modelData.id
+                                    textFormat: Text.PlainText
                                     width: Math.min(implicitWidth, Math.max(0, hostLine.width - statusMarks.implicitWidth - (statusMarks.implicitWidth > 0 ? hostLine.spacing : 0)))
                                     text: root.displaySub(modelData)
                                     role: "caption"

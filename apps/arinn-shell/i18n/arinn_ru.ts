@@ -2331,23 +2331,15 @@
     </message>
     <message>
         <source>Cannot be paused from Arinn</source>
-        <translation>Arinn не может поставить на паузу</translation>
+        <translation>Пауза недоступна</translation>
     </message>
     <message>
         <source>Cannot be resumed from Arinn</source>
-        <translation>Arinn не может продолжить воспроизведение</translation>
+        <translation>Нельзя продолжить</translation>
     </message>
     <message>
         <source>Sound</source>
         <translation>Звук</translation>
-    </message>
-    <message>
-        <source>%1 · Left/Right: volume, OK: sound on</source>
-        <translation>%1 · Влево/вправо: громкость, OK: включить звук</translation>
-    </message>
-    <message>
-        <source>%1 · Left/Right: volume, OK: mute</source>
-        <translation>%1 · Влево/вправо: громкость, OK: выключить звук</translation>
     </message>
     <message>
         <source>%1 · volume control is not available</source>
@@ -2428,6 +2420,14 @@
     <message>
         <source>Open player</source>
         <translation>Открыть плеер</translation>
+    </message>
+    <message>
+        <source>Left/Right · OK to unmute</source>
+        <translation>Влево/вправо · OK — включить звук</translation>
+    </message>
+    <message>
+        <source>Left/Right · OK to mute</source>
+        <translation>Влево/вправо · OK — выключить звук</translation>
     </message>
 </context>
 <context>
@@ -2622,6 +2622,10 @@
     <message>
         <source>Resume</source>
         <translation>Продолжить</translation>
+    </message>
+    <message>
+        <source>Left/Right — 10 seconds</source>
+        <translation>Влево/вправо — 10 секунд</translation>
     </message>
 </context>
 <context>

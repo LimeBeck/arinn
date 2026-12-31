@@ -631,4 +631,46 @@ TestCase {
         compare(audioPicks.count, 0)
         compare(subtitlePicks.count, 0)
     }
+
+    function test_changedTracks_data() {
+        return [{tag: "audio", kind: "audio"}, {tag: "subtitles", kind: "subtitles"}]
+    }
+    function test_changedTracks(data) {
+        const audio = data.kind === "audio"
+        const tracks = audio ? "audioTracks" : "subtitleTracks"
+        const picks = audio ? audioPicks : subtitlePicks
+        const a = {id: "a", label: "First"}, b = {id: "b", label: "Second"}, c = {id: "c", label: "Third"}
+        player[tracks] = [a, b, c]
+        player.osdFocus = data.kind
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Down)
+        const list = child("sheetTracks")
+        tryVerify(() => list.currentItem && list.currentItem.entry.id === "c")
+        player[tracks] = [a, c]
+        wait(30)
+        compare(list.currentItem.entry.id, "c")
+        player[tracks] = [c, a]
+        compare(list.currentItem.entry.id, "c")
+        keyClick(Qt.Key_Return)
+        compare(picks.signalArguments[0][0], "c")
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Down)
+        player[tracks] = [c]
+        tryCompare(list, "currentIndex", 0)
+        player[tracks] = []
+        compare(player.sheetKind, "")
+        compare(picks.count, 1)
+    }
+
+    function test_seek_burst_and_reset() {
+        player.position = 65
+        for (let i = 0; i < 3; i++) keyClick(Qt.Key_Right)
+        tryVerify(() => seeks.count > 1)
+        compare(seekTarget(seeks.count - 1), 95)
+        player.seekSupported = false
+        player.seekSupported = true
+        keyClick(Qt.Key_Left)
+        compare(seekTarget(seeks.count - 1), 55)
+    }
 }

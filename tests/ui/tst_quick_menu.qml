@@ -181,15 +181,19 @@ TestCase {
     function test_volume_row_shows_the_platform_level() {
         menu.volumeControl = true;
         menu.audio = "unmuted";
-        compare(child("quickMenuVolumeDescription").text, "Sound on · Left/Right: volume, OK: mute");
+        compare(child("quickMenuVolumeDescription").text, "Sound on");
         menu.volumeKnown = true;
         menu.volumeLevel = 40;
-        compare(child("quickMenuVolumeDescription").text, "Sound on · 40% · Left/Right: volume, OK: mute");
+        compare(child("quickMenuVolumeDescription").text, "Sound on · 40%");
+        keyClick(Qt.Key_Down);
+        focused("quickMenuVolume");
+        verify(child("quickMenuVolumeHint").visible);
+        compare(child("quickMenuVolumeHint").text, "Left/Right · OK to mute");
         menu.volumeMuted = true;
-        compare(child("quickMenuVolumeDescription").text, "Muted · Left/Right: volume, OK: sound on");
+        compare(child("quickMenuVolumeDescription").text, "Muted");
         verify(child("quickMenuVolumeDescription").text.indexOf("40") < 0);
         menu.volumeKnown = false;
-        compare(child("quickMenuVolumeDescription").text, "Sound on · Left/Right: volume, OK: mute");
+        compare(child("quickMenuVolumeDescription").text, "Sound on");
     }
 
     // Codex review of #841: a session whose title is only spaces reads
@@ -376,5 +380,47 @@ TestCase {
         const shellDim = scrim.color.a;
         menu.overActivity = true;
         verify(scrim.color.a < shellDim);
+    }
+
+    function test_focus_follows_session_after_swap() {
+        menu.sessions = [video("paused"), music("paused")];
+        menu.start();
+        keyClick(Qt.Key_Down);
+        focused("quickMenuOtherSession");
+        keyClick(Qt.Key_Return);
+        menu.sessions = [video("playing"), music("paused")];
+        focused("quickMenuCardPlayPause");
+        keyClick(Qt.Key_Return);
+        compare(playPauseSpy.signalArguments[0][0], "video");
+        compare(playPauseSpy.signalArguments[1][0], "video");
+        menu.sessions = [video("paused"), music("playing")];
+        focused("quickMenuOtherSession");
+        keyClick(Qt.Key_Down);
+        const row = menu.lastFocused;
+        menu.sessions = [video("playing"), music("paused")];
+        compare(menu.lastFocused, row);
+    }
+
+    function test_localized_controls_fit() {
+        for (const state of ["playing", "paused"]) {
+            menu.sessions = [Object.assign({}, video(state), {playPause: false})];
+            const line = child("quickMenuCardEyebrow");
+            verify(line.visible);
+            verify(!line.truncated && line.implicitWidth <= line.width, line.text);
+            if (aboutLocale === "ru")
+                compare(line.text, state === "playing" ? "Пауза недоступна" : "Нельзя продолжить");
+        }
+        const volume = child("quickMenuVolume");
+        menu.volumeControl = true;
+        verify(menu.focusRow(volume));
+        for (const audio of ["muted", "unmuted"]) {
+            menu.audio = audio;
+            for (const suffix of ["Description", "Hint"]) {
+                const line = child("quickMenuVolume" + suffix);
+                verify(line.visible);
+                verify(!line.truncated && line.implicitWidth <= line.width,
+                       line.text + " " + line.implicitWidth + "/" + line.width);
+            }
+        }
     }
 }

@@ -404,6 +404,8 @@ Window {
     }
     onActiveChanged: {
         if (active) {
+            if (applicationLaunch && applicationLaunch.showDialog)
+                Qt.callLater(applicationLaunch.focusDialog);
             ++presentationActivationSerial;
             checkPresentationFocus();
         } else if (mediaCatalog.presentationState === "active") {
@@ -557,6 +559,10 @@ Window {
     }
     // Focus the screen on display at its preferred item.
     function restoreFocus() {
+        if (applicationLaunch && applicationLaunch.visible && applicationLaunch.showDialog) {
+            applicationLaunch.focusDialog();
+            return;
+        }
         switch (focusedScreen) {
         case "ambient": Ui.Focus.take(ambientScreen); break;
         case "power": powerOverlay.menu.restoreMenuFocus(); break;
@@ -1350,6 +1356,7 @@ Window {
             visible: root.sessionOpen && !root.playerOpen
             enabled: root.sessionOpen && !root.playerOpen
             z: 5
+            sessionId: mediaCatalog.selectedId
             sessionState: mediaCatalog.sessionState
             artwork: mediaCatalog.sessionArtwork
             title: mediaCatalog.sessionTitle
@@ -1358,7 +1365,7 @@ Window {
             durationUs: mediaCatalog.durationUs
             positionUs: mediaCatalog.positionUs
             availableActions: mediaCatalog.sessionActions
-            operationState: mediaCatalog.operationState
+            operationState: mediaCatalog.stale ? "Unavailable" : mediaCatalog.operationState
             onPlayRequested: mediaCatalog.play()
             onPauseRequested: mediaCatalog.pause()
             onPlayPauseRequested: mediaCatalog.playPause()
@@ -1560,7 +1567,7 @@ Window {
             lightFollowsTime: settingsCatalog.lightFollowsTime
             clockText: home.clockText
             viewState: downloadCatalog.downloadsState
-            jobs: root.downloadJobs(downloadCatalog.jobs, libraryCatalog.entries)
+            jobs: visible ? root.downloadJobs(downloadCatalog.jobs, libraryCatalog.entries) : []
             transferRate: downloadCatalog.rateText
             onPauseRequested: id => downloadCatalog.request(id, "pause")
             onResumeRequested: id => downloadCatalog.request(id, "resume")
@@ -1605,6 +1612,9 @@ Window {
             duration: mediaCatalog.durationUs < 0 ? 0 : mediaCatalog.durationUs / 1000000
             buffered: mediaCatalog.bufferedSeconds
             chapters: mediaCatalog.chapters
+            sessionId: mediaCatalog.selectedId
+            operationFailed: mediaCatalog.operationState !== "" && mediaCatalog.operationState !== "pending"
+                             && mediaCatalog.operationState !== "succeeded"
             playing: mediaCatalog.playbackState === "playing"
             seekSupported: {
                 const actions = mediaCatalog.sessionActions;
@@ -1615,7 +1625,7 @@ Window {
                         return true;
                 return false;
             }
-            tracksSupported: mediaCatalog.tracksAvailable
+            tracksSupported: mediaCatalog.tracksAvailable && !mediaCatalog.tracksStale
             timelineSupported: mediaCatalog.timelineAvailable
             audioTracks: mediaCatalog.audioTracks
             subtitleTracks: mediaCatalog.subtitleTracks
@@ -1628,6 +1638,7 @@ Window {
                     return "loading";
                 if (root.leaveError !== "")
                     return "error";
+                if (mediaCatalog.stale) return "unavailable";
                 const state = mediaCatalog.sessionState;
                 if (mediaCatalog.windowAvailable && mediaCatalog.presentationState !== "active")
                     return mediaCatalog.presentationState === "pending" ? "loading" : "unavailable";
@@ -1709,6 +1720,7 @@ Window {
                 }
             }
             function onSessionChanged() {
+                if (mediaCatalog.stale) return;
                 if (root.leavingWaitForSession && mediaCatalog.sessionState === "unavailable") {
                     root.leaveErrorKind = "unavailable";
                     playerView.osdVisible = true;
@@ -1783,7 +1795,7 @@ Window {
                 const list = mediaCatalog.sessionEntries.map(entry => ({
                     id: entry.id, kind: "media", title: entry.title || "", subtitle: entry.subtitle || "",
                     artwork: entry.artwork || "", state: entry.state, playPause: entry.playPause === true,
-                    previous: entry.previous === true, next: entry.next === true, open: true, eyebrow: "",
+                    previous: entry.previous === true, next: entry.next === true, open: !entry.stale, eyebrow: "",
                     positionUs: entry.positionUs || 0, durationUs: entry.durationUs || 0}));
                 const music = musicCatalog.nowPlaying;
                 if (music && music.id) {
@@ -1963,7 +1975,23 @@ Window {
             stopping: backend.launchStopping === true
             onCancelRequested: backend.cancelLaunch()
             onRetryRequested: backend.retryLaunch()
-            onDismissRequested: backend.dismissLaunchFailure()
+            // The launched process can take keyboard focus before the
+            // handoff fails. Only a foreground launch may reclaim the window.
+            function recoverDialog() {
+                if (!visible || !showDialog || !root.visible || sessionGuard.blocked) return;
+                if (!root.active && !homeHidden && !root.activityBehind)
+                    root.requestActivate();
+                focusDialog();
+            }
+            function restoreAfterDismissal() {
+                if (root.visible && !visible && !launchOverlay.visible && !sessionGuard.blocked)
+                    root.restoreFocus();
+            }
+            onFailureChanged: if (failure.length) Qt.callLater(recoverDialog)
+            onDismissRequested: {
+                backend.dismissLaunchFailure();
+                Qt.callLater(restoreAfterDismissal);
+            }
             onHomeRequested: {
                 if (root.quickMenuOpen || root.activityBehind) root.quickMenuHome();
                 else Qt.callLater(home.showHome);

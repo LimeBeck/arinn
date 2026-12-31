@@ -65,6 +65,21 @@ FocusScope {
     readonly property string subtitleCaption: selectedCaption(subtitleTracks, subtitleCount, subtitleTrackId, qsTr("Subtitles unavailable"))
     readonly property string audioPillText: audioListAvailable ? qsTr("Audio") + " · " + audioCaption : audioCaption
     readonly property string subtitlePillText: subtitleListAvailable ? qsTr("Subtitles") + " · " + subtitleCaption : subtitleCaption
+    readonly property string playHint: playing ? qsTr("OK — pause") : qsTr("OK — resume")
+    readonly property string commandHint: {
+        if (sheetKind !== "")
+            return ""
+        switch (osdFocus) {
+        case "timeline":
+            return seekSupported ? qsTr("Left/Right — %1 seconds · %2").arg(seekStepSeconds).arg(playHint) : playHint
+        case "playpause": return playHint
+        case "previous": return qsTr("OK — previous")
+        case "next": return qsTr("OK — next")
+        case "subtitles": return subtitleListAvailable ? qsTr("OK — select subtitles") : ""
+        case "audio": return audioListAvailable ? qsTr("OK — select audio") : ""
+        default: return ""
+        }
+    }
     readonly property string statusHeading: {
         if (statusTitle !== "")
             return statusTitle
@@ -106,6 +121,35 @@ FocusScope {
         onActivated: {
             root.osdFocus = key;
             root.onOk();
+        }
+    }
+
+    component TrackPill: Rectangle {
+        required property string key
+        required property string caption
+        required property bool available
+        required property real widthLimit
+        readonly property real naturalWidth: label.implicitWidth + 64
+        readonly property bool focusedPill: root.osdFocus === key && root.sheetKind === ""
+        objectName: key === "subtitles" ? "subtitlePill" : "audioPill"
+        visible: root.tracksSupported
+        height: 76
+        radius: 38
+        width: Math.min(naturalWidth, widthLimit)
+        color: focusedPill ? Ui.Theme.textPrimary : Ui.Theme.plate
+        Ui.UiText {
+            id: label
+            objectName: parent.objectName + "Label"
+            anchors.centerIn: parent
+            width: parent.width - 64
+            text: parent.caption
+            textFormat: Text.PlainText
+            wrapMode: Text.NoWrap
+            elide: Text.ElideRight
+            font.pixelSize: 28
+            font.weight: 600
+            color: !parent.available ? Ui.Theme.error
+                    : parent.focusedPill ? Ui.Theme.ink : Ui.Theme.textPrimary
         }
     }
 
@@ -567,9 +611,12 @@ FocusScope {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    height: 260
+                    // Keep the secondary text legible even over a white frame.
+                    // Fade only below the last line, leaving the picture clear.
+                    height: 320
                     gradient: Gradient {
-                        GradientStop { position: 0; color: Qt.rgba(0, 0, 0, 0.65) }
+                        GradientStop { position: 0; color: Qt.rgba(0, 0, 0, 0.76) }
+                        GradientStop { position: 0.6; color: Qt.rgba(0, 0, 0, 0.73) }
                         GradientStop { position: 1; color: Qt.rgba(0, 0, 0, 0) }
                     }
                 }
@@ -577,10 +624,10 @@ FocusScope {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
-                    height: 420
+                    height: 420 + pillRow.extraHeight
                     gradient: Gradient {
                         GradientStop { position: 0; color: Qt.rgba(0, 0, 0, 0) }
-                        GradientStop { position: 0.45; color: Qt.rgba(0, 0, 0, 0.45) }
+                        GradientStop { position: 0.36; color: Qt.rgba(0, 0, 0, 0.73) }
                         GradientStop { position: 1; color: Qt.rgba(0, 0, 0, 0.82) }
                     }
                 }
@@ -592,6 +639,8 @@ FocusScope {
                     Ui.UiText {
                         objectName: "titleLabel"
                         text: root.title
+                        maximumLineCount: 1
+                        textFormat: Text.PlainText
                         // Content title (ADR-0136, D-2). The OSD keeps 48 px;
                         // the hero role supplies Playfair Display, weight 600 and lining figures.
                         role: "hero"
@@ -603,6 +652,10 @@ FocusScope {
                         objectName: "episodeLabel"
                         visible: root.episodeLine !== ""
                         text: root.episodeLine
+                        width: 1400
+                        textFormat: Text.PlainText
+                        maximumLineCount: 1
+                        elide: Text.ElideRight
                         font.pixelSize: 28
                         font.weight: 500
                         color: Ui.Theme.textSecondary
@@ -628,7 +681,7 @@ FocusScope {
                     anchors.bottom: parent.bottom
                     anchors.leftMargin: 120
                     anchors.rightMargin: 120
-                    anchors.bottomMargin: 180
+                    anchors.bottomMargin: 180 + pillRow.extraHeight
                     height: 60
 
                     Ui.UiText {
@@ -773,65 +826,53 @@ FocusScope {
                     anchors.leftMargin: 120
                     anchors.rightMargin: 120
                     anchors.bottomMargin: 72
-                    height: 76
+                    // Reserve a full timeline hint even on a chip so moving
+                    // focus does not make a long row jump up and down.
+                    readonly property int extraHeight: controls.width + 32 + Math.max(620, osdHint.implicitWidth) > width ? 52 : 0
+                    height: controls.height + extraHeight
 
                     Row {
-                        height: parent.height
+                        id: controls
+                        height: 76
                         spacing: 16
-                        // Round transport buttons, then the track chips. Focus is
-                        // the white fill with ink (Hearth light brief, *Player
-                        // OSD*; #756 C21).
-                        TransportButton { key: "playpause"; iconName: root.playing ? "pause" : "play" }
-                        TransportButton { key: "previous"; iconName: "skip_previous"; visible: root.canPrevious }
-                        TransportButton { key: "next"; iconName: "skip_next"; visible: root.canNext }
-                        Rectangle {
-                            objectName: "subtitlePill"
-                            visible: root.tracksSupported
-                            readonly property bool focusedPill: root.osdFocus === "subtitles" && root.sheetKind === ""
-                            height: 76
-                            radius: 38
-                            width: subtitlePillLabel.implicitWidth + 64
-                            color: focusedPill ? Ui.Theme.textPrimary : Ui.Theme.plate
-                            Ui.UiText {
-                                id: subtitlePillLabel
-                                objectName: "subtitlePillLabel"
-                                anchors.centerIn: parent
-                                text: root.subtitlePillText
-                                font.pixelSize: 28
-                                font.weight: 600
-                                color: !root.subtitleListAvailable ? Ui.Theme.error
-                                        : parent.focusedPill ? Ui.Theme.ink : Ui.Theme.textPrimary
-                            }
+                        // Split the track budget evenly and let a long label
+                        // take the unused space of the shorter one.
+                        readonly property real trackBudget: pillRow.width - transport.width - 2 * spacing
+                        Row {
+                            id: transport
+                            spacing: controls.spacing
+                            TransportButton { key: "playpause"; iconName: root.playing ? "pause" : "play" }
+                            TransportButton { key: "previous"; iconName: "skip_previous"; visible: root.canPrevious }
+                            TransportButton { key: "next"; iconName: "skip_next"; visible: root.canNext }
                         }
-                        Rectangle {
-                            objectName: "audioPill"
-                            visible: root.tracksSupported
-                            readonly property bool focusedPill: root.osdFocus === "audio" && root.sheetKind === ""
-                            height: 76
-                            radius: 38
-                            width: audioPillLabel.implicitWidth + 64
-                            color: focusedPill ? Ui.Theme.textPrimary : Ui.Theme.plate
-                            Ui.UiText {
-                                id: audioPillLabel
-                                objectName: "audioPillLabel"
-                                anchors.centerIn: parent
-                                text: root.audioPillText
-                                font.pixelSize: 28
-                                font.weight: 600
-                                color: !root.audioListAvailable ? Ui.Theme.error
-                                        : parent.focusedPill ? Ui.Theme.ink : Ui.Theme.textPrimary
-                            }
+                        TrackPill {
+                            id: subtitles
+                            key: "subtitles"
+                            caption: root.subtitlePillText
+                            available: root.subtitleListAvailable
+                            widthLimit: Math.max(parent.trackBudget / 2, parent.trackBudget - audio.naturalWidth)
+                        }
+                        TrackPill {
+                            id: audio
+                            key: "audio"
+                            caption: root.audioPillText
+                            available: root.audioListAvailable
+                            widthLimit: Math.max(parent.trackBudget / 2, parent.trackBudget - subtitles.naturalWidth)
                         }
                     }
 
                     Ui.UiText {
+                        id: osdHint
                         objectName: "osdHint"
                         anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("Left/Right — 10 seconds · OK — pause")
-                        font.pixelSize: 24
-                        font.weight: 500
-                        color: Ui.Theme.textHint
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: parent.extraHeight ? 0 : (parent.height - height) / 2
+                        visible: text !== ""
+                        text: root.commandHint
+                        role: "meta"
+                        width: Math.min(implicitWidth, parent.width)
+                        wrapMode: Text.NoWrap
+                        elide: Text.ElideRight
                     }
                 }
             }
@@ -873,19 +914,28 @@ FocusScope {
                             font.letterSpacing: -1
                             bottomPadding: 32
                         }
-                        Repeater {
+                        ListView {
+                            id: sheetTracks
+                            objectName: "sheetTracks"
+                            width: parent.width
+                            height: Math.min(contentHeight, parent.height - y - closeHint.implicitHeight - parent.spacing)
+                            spacing: parent.spacing
+                            clip: true
+                            interactive: false
+                            highlightMoveDuration: 0
+                            highlightResizeDuration: 0
                             model: root.openSheetCount
+                            currentIndex: root.sheetKind === "audio" ? root.audioIndex : root.subtitleIndex
                             delegate: Rectangle {
                                 id: sheetRow
                                 objectName: "sheetRow"
                                 required property int index
-                                width: 608
+                                width: sheetTracks.width
                                 height: Math.max(104, sheetLabel.implicitHeight + (sheetDetail.visible ? sheetDetail.implicitHeight + 4 : 0) + 36)
                                 radius: 28
                                 color: sheetRowFocused ? Ui.Theme.textPrimary : Ui.Theme.plate
                                 readonly property var entry: root.sheetTrack(index)
-                                readonly property bool sheetRowFocused: (root.sheetKind === "audio" && root.audioIndex === index)
-                                        || (root.sheetKind === "subtitles" && root.subtitleIndex === index)
+                                readonly property bool sheetRowFocused: ListView.isCurrentItem
                                 readonly property bool current: entry && (
                                     (root.sheetKind === "audio" && String(entry.id) === root.audioTrackId)
                                     || (root.sheetKind === "subtitles" && String(entry.id) === root.subtitleTrackId))
@@ -911,7 +961,13 @@ FocusScope {
                                     spacing: 4
                                     Ui.UiText {
                                         id: sheetLabel
+                                        objectName: "sheetLabel"
                                         width: parent.width
+                                        textFormat: Text.PlainText
+                                        wrapMode: Text.Wrap
+                                        // Keep even unbroken provider metadata within one viewport.
+                                        maximumLineCount: 10
+                                        elide: Text.ElideRight
                                         text: sheetRow.entry && sheetRow.entry.label !== undefined ? String(sheetRow.entry.label) : ""
                                         font.pixelSize: 32
                                         font.weight: 600
@@ -920,6 +976,10 @@ FocusScope {
                                     Ui.UiText {
                                         id: sheetDetail
                                         width: parent.width
+                                        textFormat: Text.PlainText
+                                        wrapMode: Text.Wrap
+                                        maximumLineCount: 3
+                                        elide: Text.ElideRight
                                         visible: sheetRow.entry && sheetRow.entry.detail !== undefined && String(sheetRow.entry.detail) !== ""
                                         text: visible ? String(sheetRow.entry.detail) : ""
                                         font.pixelSize: 26
@@ -929,8 +989,9 @@ FocusScope {
                                 }
                             }
                         }
-                        Item { width: 1; height: 1 }
                         Ui.UiText {
+                            id: closeHint
+                            objectName: "sheetCloseHint"
                             text: qsTr("Back closes")
                             font.pixelSize: 26
                             font.weight: 500

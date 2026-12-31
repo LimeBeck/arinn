@@ -73,6 +73,13 @@ the unavailable pane. Buttons are visible only when `availableActions` lists
 them. The progress track stays visible while a session is ready so the
 position can be read; without `seek` it is dimmed and does not emit.
 
+The transport row has up to five buttons. One playback button keeps focus
+across state changes. It requests Pause while playing and Play otherwise
+(labelled Resume when paused). If that action is absent, it uses the advertised
+PlayPause toggle or the only available direction. Dedicated hardware keys
+keep their individual meanings. The row reserves room at both safe edges for
+the focus scale, including while an operation is pending.
+
 `Main.qml` binds `operationState`. While it is `pending`, `queued` or
 `running`, the transport is busy and a "Waiting…" line is shown. `succeeded`
 and an empty state are quiet. Any other value shows an error banner:

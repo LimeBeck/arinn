@@ -329,6 +329,12 @@ Actions emit `entryRequested(id)`, `returnRequested(id)`, `retryRequested()`,
 feedback; no timeout or animation changes backend state. Production model binding
 and operation feedback now use the existing daemon contracts as described below.
 
+On a focused favourite or application tile, the row heading has room for an
+action hint. Held OK opens the tile sheet when actions are available. Short
+Menu opens navigation or edits a managed web shortcut in Applications.
+An unavailable saved tile that opens its sheet on short OK says so. These
+hints leave the first visible part of New clear.
+
 Local input uses arrows, Enter, Menu, Home, Esc and Backspace. Home closes
 navigation and focuses the return Activity when present. Back closes navigation,
 returns a section to Home, requests Return from Home with an Activity, or opens

@@ -187,12 +187,26 @@ FocusScope {
     }
     onActionsEnabledChanged: Qt.callLater(settleActionFocus)
     onFavoriteErrorChanged: Qt.callLater(settleActionFocus)
-    function openTileActions(entryId) {
-        const entry = entryById(entryId);
+    function canOpenTileActions(entry) {
         // The sheet opens while favourites cannot be edited too, when it has
         // something else to offer: Close, or Refresh list (review of #777).
-        if (!entry || !entry.providerId) return;
-        if (!actionsEnabled && !entry.runningId && !favoriteError.length) return;
+        return entry && entry.providerId && (actionsEnabled || entry.runningId || favoriteError.length);
+    }
+    function tileHint(entry) {
+        const edit = screen === "applications" && shortcutManagement && entry.webShortcut;
+        if (!canOpenTileActions(entry))
+            return edit ? qsTr("Menu — edit shortcut") : "";
+        if (entry.launchable === false)
+            return qsTr("OK — actions");
+        if (edit)
+            return qsTr("Hold OK for actions · Menu — edit shortcut");
+        if (entry.running || entry.musicStation || (browserUnavailable && entry.webShortcut)
+                || openShortcutIds.includes(entry.id))
+            return qsTr("Hold OK for actions");
+        return qsTr("OK — open · Hold OK for actions");
+    }
+    function openTileActions(entryId) {
+        if (!canOpenTileActions(entryById(entryId))) return;
         actionOpener = root.Window.window ? root.Window.window.activeFocusItem : null;
         actionEntryId = entryId;
         Qt.callLater(restoreActionFocus);
@@ -1035,6 +1049,7 @@ FocusScope {
                     x: 120; y: continueRow.visible ? continueRow.y + root.homeRowStride : root.firstRowY; width: 1704
                     visible: count > 0
                     title: root.favoritesTitle; variant: "shelf"
+                    actionHint: activeFocus ? root.tileHint(root.heroEntry) : ""
                     entries: root.favoriteEntries; busyEntryIds: root.busyEntryIds
                     browserUnavailable: root.browserUnavailable; openShortcutIds: root.openShortcutIds
                     pointerMode: root.pointerMode; hoverFocusEnabled: root.hoverFocusEnabled && root.rowClearsHeader(favoritesRow)
@@ -1131,6 +1146,7 @@ FocusScope {
                     pointerBlocked: opacity < 1
                     cellWidth: 300
                     title: root.groupTitles[modelData]
+                    actionHint: activeFocus ? root.tileHint(root.focusedEntry) : ""
                     visible: root.screen === "applications" && count > 0
                     entries: root.groupEntries(modelData); busyEntryIds: root.busyEntryIds
                     browserUnavailable: root.browserUnavailable; openShortcutIds: root.openShortcutIds
@@ -1282,18 +1298,6 @@ FocusScope {
                 Keys.onUpPressed: root.restoreScreen()
             }
         }
-    }
-    // The tile hint (handoff 13, *Closing applications*): only while an
-    // application tile has focus.
-    UiText {
-        objectName: "tileHint"
-        x: Theme.safeLeft; y: root.height - 72
-        visible: !root.coveredByScreen && !root.navOpen && !root.tileActionsOpen
-                 && ((root.screen === "applications" && !!root.focusedEntry.providerId)
-                     || (root.screen === "home" && root.homeRow === "favorites" && !!root.focusedEntry.providerId))
-        text: qsTr("OK — open · Menu — actions")
-        font.pixelSize: 24
-        color: Theme.textHint
     }
     MouseArea {
         x: 0; width: 28; height: parent.height

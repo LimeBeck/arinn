@@ -17,6 +17,7 @@ FocusScope {
     property var openShortcutIds: []
     property bool browserUnavailable: false
     property string title: ""
+    property string actionHint: ""
     property string variant: "content"
     // Application rows are objects with identity light. The Home shelf is a
     // container: no plate at rest, an 8% plate and a rim in focus (#725).
@@ -182,7 +183,30 @@ FocusScope {
             }
         } else edge(event.key, autoRepeat);
     }
-    UiText { objectName: root.objectName + "Label"; width: parent.width; text: root.title; role: "section"; maximumLineCount: 1; elide: Text.ElideRight }
+    UiText {
+        id: rowLabel
+        objectName: root.objectName + "Label"
+        width: rowHint.visible ? parent.width / 2 : parent.width
+        text: root.title
+        role: "section"
+        wrapMode: Text.NoWrap
+        maximumLineCount: 1
+        elide: Text.ElideRight
+    }
+    UiText {
+        id: rowHint
+        objectName: root.objectName + "Hint"
+        visible: root.activeFocus && text.length > 0
+        anchors.baseline: rowLabel.baseline
+        x: rowLabel.contentWidth + 28
+        width: Math.max(0, root.width - x)
+        text: root.actionHint
+        color: Theme.textSecondary
+        role: "meta"
+        wrapMode: Text.NoWrap
+        maximumLineCount: 1
+        elide: Text.ElideRight
+    }
     Flickable {
         id: viewport
         objectName: root.objectName + "Viewport"

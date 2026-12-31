@@ -1,0 +1,2 @@
+- Keep session controls inside the TV safe area. Match player hints to playback, focus and seek support, and keep labels readable over bright video and alongside long track names.
+- Show the held OK shortcut beside the active favourites or applications row. Keep library connection warnings and missing-file labels clear of poster titles ([#975](https://github.com/LimeBeck/arinn/issues/975)).

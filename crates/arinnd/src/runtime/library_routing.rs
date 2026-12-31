@@ -559,9 +559,7 @@ impl Core {
     /// for `media` when it declares `MediaOpen1`, otherwise the first ready
     /// media provider that does. Returns (id, owner, generation).
     async fn media_opener(&self) -> Result<(String, String, String), ErrorCode> {
-        let preferred = Config::load(&self.paths.config)
-            .ok()
-            .and_then(|c| c.defaults.get("media").cloned());
+        let preferred = self.read_config().await?.defaults.get("media").cloned();
         let state = self.state.lock().await;
         let usable = |p: &Provider| {
             p.capability() == "media"

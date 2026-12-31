@@ -208,17 +208,14 @@ impl Supervisor {
             Mode::Systemd => self.supervision.systemd.stop(name).await,
             Mode::Daemon => {
                 self.supervision.daemon.stop(name).await?;
-                if self.supervision.daemon.state(name).await.as_deref() != Ok("failed") {
-                    let _ = self.supervision.daemon.wait_unloaded(name).await;
-                }
-                Ok(())
+                self.supervision.daemon.wait_unloaded(name).await
             }
         }
     }
 
     pub async fn discard(&self, name: &str) -> Result<(), ErrorCode> {
         match self.supervision.mode {
-            Mode::Systemd => self.supervision.systemd.discard(name).await,
+            Mode::Systemd => self.supervision.systemd.stop(name).await,
             Mode::Daemon => {
                 self.supervision.daemon.stop(name).await?;
                 if self.supervision.daemon.loaded(name).await {
@@ -407,6 +404,88 @@ mod tests {
         let connection = session_connection(&bus.1).await;
         let supervision = Supervision::bootstrap(&connection).await;
         assert_eq!(supervision.mode(), Mode::Daemon);
+    }
+
+    struct TestManager {
+        stopped: std::sync::atomic::AtomicBool,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.systemd1.Manager")]
+    impl TestManager {
+        fn get_unit(&self, name: &str) -> zbus::fdo::Result<OwnedObjectPath> {
+            if self.stopped.load(std::sync::atomic::Ordering::SeqCst) && name == "query.service" {
+                return Err(zbus::fdo::Error::AccessDenied("fixture".into()));
+            }
+            Ok("/unit".try_into().unwrap())
+        }
+        fn stop_unit(&self, _name: &str, _mode: &str) -> OwnedObjectPath {
+            self.stopped
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            "/job".try_into().unwrap()
+        }
+    }
+
+    struct InactiveUnit;
+    #[zbus::interface(name = "org.freedesktop.systemd1.Unit")]
+    impl InactiveUnit {
+        #[zbus(property)]
+        fn active_state(&self) -> &'static str {
+            "inactive"
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_requires_confirmed_unit_removal() {
+        let bus = session_bus().await;
+        let server = session_connection(&bus.1).await;
+        server
+            .object_server()
+            .at(
+                "/org/freedesktop/systemd1",
+                TestManager {
+                    stopped: false.into(),
+                },
+            )
+            .await
+            .unwrap();
+        server
+            .object_server()
+            .at("/unit", InactiveUnit)
+            .await
+            .unwrap();
+        server
+            .request_name("org.freedesktop.systemd1")
+            .await
+            .unwrap();
+        let client = session_connection(&bus.1).await;
+        let supervisor = Supervisor::new(&client, Arc::new(Supervision::bootstrap(&client).await));
+        assert_eq!(
+            supervisor.stop("query.service").await,
+            Err(ErrorCode::Unavailable)
+        );
+        assert_eq!(
+            supervisor.stop("retained.service").await,
+            Err(ErrorCode::Timeout)
+        );
+    }
+
+    #[tokio::test]
+    async fn daemon_stop_reports_collection_timeout() {
+        let bus = session_bus().await;
+        let client = session_connection(&bus.1).await;
+        // No collection task: the stopped unit stays in the pool.
+        let supervision = Arc::new(Supervision {
+            mode: Mode::Daemon,
+            systemd: systemd::Backend::new(&client),
+            daemon: Arc::new(daemon::Pool::new()),
+        });
+        let supervisor = Supervisor::new(&client, supervision);
+        let unit = "delayed.service";
+        supervisor
+            .start(unit, &manifest("/bin/true".into(), vec![]), vec![])
+            .await
+            .unwrap();
+        assert_eq!(supervisor.stop(unit).await, Err(ErrorCode::Timeout));
     }
 
     fn private_systemd_bin() -> Option<PathBuf> {

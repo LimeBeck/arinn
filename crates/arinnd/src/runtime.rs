@@ -376,7 +376,16 @@ impl Core {
             self.state.lock().await.error = error.to_string();
         }
     }
-    async fn prepare(&self) -> Result<(BTreeMap<String, Provider>, Vec<String>), ErrorCode> {
+    async fn read_config(&self) -> Result<Config, ErrorCode> {
+        let path = self.paths.config.clone();
+        tokio::task::spawn_blocking(move || Config::load(&path))
+            .await
+            .map_err(|_| ErrorCode::Internal)?
+    }
+
+    async fn prepare(
+        &self,
+    ) -> Result<(BTreeMap<String, Provider>, Vec<String>, Config), ErrorCode> {
         let paths = self.paths.clone();
         let runtime = self.runtime_dir.clone();
         tokio::task::spawn_blocking(move || {
@@ -503,6 +512,7 @@ impl Core {
                     .iter()
                     .map(|d| d.error.to_string())
                     .collect(),
+                config,
             ))
         })
         .await
@@ -510,7 +520,7 @@ impl Core {
     }
     async fn reload_inner(&self) -> Result<(), ErrorCode> {
         let _serial = self.reload_lock.lock().await;
-        let (mut next, diagnostics) = self.prepare().await?;
+        let (mut next, diagnostics, config) = self.prepare().await?;
         let supervisor = self.supervisor().await;
         let mut replaced_binaries = HashSet::new();
         let existing: Vec<_> = self.state.lock().await.providers.keys().cloned().collect();
@@ -674,7 +684,7 @@ impl Core {
             let start = new.enabled && new.info.runtime_state != "incompatible";
             self.state.lock().await.providers.insert(id.clone(), new);
             if start
-                && let Err(error) = self.launch(&id).await
+                && let Err(error) = self.launch(&id, &config).await
                 && let Some(p) = self.state.lock().await.providers.get_mut(&id)
             {
                 p.info.runtime_state = "failed".into();
@@ -709,7 +719,27 @@ impl Core {
         p.started = Instant::now();
         Ok(())
     }
-    async fn launch(&self, id: &str) -> Result<(), ErrorCode> {
+    // Validate before disturbing the previous owner, token or process.
+    // A transient unit retains its environment, so a restart must recreate
+    // it with the same validated settings snapshot (ADR-0064).
+    async fn restart_provider(&self, id: &str, unit: &str) -> Result<(), ErrorCode> {
+        let config = self.read_config().await?;
+        let owner = self
+            .state
+            .lock()
+            .await
+            .providers
+            .get(id)
+            .filter(|provider| provider.unit == unit && provider.enabled)
+            .ok_or(ErrorCode::NotFound)?
+            .owner
+            .clone();
+        self.supervisor().await.discard(unit).await?;
+        self.unavailable(id, &owner).await;
+        self.launch(id, &config).await
+    }
+
+    async fn launch(&self, id: &str, config: &Config) -> Result<(), ErrorCode> {
         self.rotate_token(id).await?;
         let (unit, manifest, token_file) = {
             let mut state = self.state.lock().await;
@@ -726,12 +756,7 @@ impl Core {
         let (data, state) = tokio::task::spawn_blocking(move || paths.provider_dirs(&provider_id))
             .await
             .map_err(|_| ErrorCode::Internal)??;
-        // Settings are read at each start: a changed config.toml reaches the
-        // provider on its next start (ADR-0064).
-        let settings = Config::load(&self.paths.config)
-            .ok()
-            .and_then(|c| c.providers.get(id).map(|i| i.settings.clone()))
-            .unwrap_or_default();
+        let settings = provider_settings(config, id);
         let env = provider_env(id, &manifest, &token_file, &data, &state, &settings)?;
         let created = self.supervisor().await.start(&unit, &manifest, env).await?;
         if created == Attachment::Replaced {
@@ -1318,9 +1343,7 @@ impl Core {
             return Ok(());
         }
         let candidates = {
-            let configured = Config::load(&self.paths.config)
-                .map(|c| c.browser_application)
-                .unwrap_or_default();
+            let configured = self.read_config().await?.browser_application;
             if configured.is_empty() {
                 crate::shortcuts::browser_candidates(&crate::shortcuts::data_roots())
             } else {
@@ -1698,6 +1721,14 @@ fn log_event(provider_id: &str, operation: &str) {
     let _ = std::io::Write::flush(&mut std::io::stderr());
 }
 
+fn provider_settings(config: &Config, id: &str) -> toml::Table {
+    config
+        .providers
+        .get(id)
+        .map(|instance| instance.settings.clone())
+        .unwrap_or_default()
+}
+
 /// The environment a provider unit starts with (spec §9.9, ADR-0034,
 /// ADR-0064). `ARINN_PROVIDER_SETTINGS` is always set, `{}` without settings.
 fn provider_env(
@@ -1931,14 +1962,9 @@ impl Daemon {
     }
     /// Extra keys per action from `config.toml` (ADR-0079). Read on each
     /// call, so an edited file applies the next time the shell asks.
-    async fn get_input_bindings(&self) -> Vec<arinn_protocol::input::Binding> {
-        let path = self.core.paths.config.clone();
-        let bindings = tokio::task::spawn_blocking(move || Config::load(&path))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .map(|config| config.input.bindings)
-            .unwrap_or_default();
+    async fn get_input_bindings(&self) -> production::Result<Vec<arinn_protocol::input::Binding>> {
+        // The shell retains the last accepted bindings on a failed call.
+        let bindings = self.core.read_config().await?.input.bindings;
         let (accepted, dropped) = arinn_protocol::input::accept(bindings);
         if dropped {
             eprintln!(
@@ -1946,7 +1972,7 @@ impl Daemon {
                 serde_json::json!({"level":"warn","component":"arinnd","provider_id":null,"request_id":null,"operation":"input-bindings","error":"InvalidArgument","duration_ms":0})
             );
         }
-        accepted
+        Ok(accepted)
     }
     async fn take_command(&self, #[zbus(header)] h: Header<'_>) -> production::Result<String> {
         if self.core.platform.poll(&self.core.connection, &h).await? {
@@ -2305,28 +2331,7 @@ impl Daemon {
             let object = path.clone();
             tokio::spawn(async move {
                 let _serial = core.reload_lock.lock().await;
-                let owner = core
-                    .state
-                    .lock()
-                    .await
-                    .providers
-                    .get(&id)
-                    .map(|p| p.owner.clone())
-                    .unwrap_or_default();
-                core.unavailable(&id, &owner).await;
-                let supervisor = core.supervisor().await;
-                // A transient unit keeps the environment it was created
-                // with, so restarting it in place would keep stale settings.
-                // Stop it and create it again with the current config.toml
-                // (ADR-0064, #234).
-                let result = match supervisor.unit(&unit).await {
-                    Err(ErrorCode::NotFound) => core.launch(&id).await,
-                    Err(error) => Err(error),
-                    Ok(_) => match supervisor.discard(&unit).await {
-                        Ok(()) => core.launch(&id).await,
-                        Err(error) => Err(error),
-                    },
-                };
+                let result = core.restart_provider(&id, &unit).await;
                 if result.is_ok() {
                     let directory = core.paths.state.clone();
                     let provider_id = id.clone();
@@ -2902,6 +2907,8 @@ mod input_tests {
                 ),
             ]
         );
+        std::fs::write(paths.config.join("config.toml"), "[broken").unwrap();
+        assert!(proxy.get_input_bindings().await.is_err());
         let _ = bus.kill();
         let _ = bus.wait();
         let _ = std::fs::remove_dir_all(&folder);

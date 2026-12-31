@@ -268,10 +268,11 @@ fn basename(name: &str) -> &str {
 fn display_title(name: &str) -> String {
     let mut title = name.replace('\0', "");
     if title.len() > validation::MAX_TEXT_BYTES {
-        title.truncate(validation::MAX_TEXT_BYTES);
-        while !title.is_char_boundary(title.len()) {
-            title.pop();
+        let mut end = validation::MAX_TEXT_BYTES;
+        while !title.is_char_boundary(end) {
+            end -= 1;
         }
+        title.truncate(end);
     }
     title
 }
@@ -308,6 +309,18 @@ fn uint_field(value: &Value, name: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_titles_end_on_the_last_complete_codepoint() {
+        let limit = validation::MAX_TEXT_BYTES;
+        for symbol in ["я", "🎬"] {
+            let fits = "a".repeat(limit - symbol.len()) + symbol;
+            assert_eq!(display_title(&fits), fits);
+            assert_eq!(display_title(&(fits.clone() + "x")), fits);
+            let prefix = "a".repeat(limit - 1);
+            assert_eq!(display_title(&(prefix.clone() + symbol)), prefix);
+        }
+    }
     use serde_json::json;
 
     fn torrent(status: i64, error: i64) -> Value {

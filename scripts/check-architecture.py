@@ -15,7 +15,8 @@ for folder in ("crates", "apps", "plugins", "tools", "platform"):
         text = path.read_text()
         if "org.arinn.Spike" in text:
             errors.append(f"{path.relative_to(ROOT)}: obsolete wire interface")
-        if path.parent == ROOT / "crates/arinnd/src":
+        if (path.is_relative_to(ROOT / "crates/arinnd/src")
+                and not path.name.endswith("_tests.rs")):
             if re.search(r"org\.(?:kde|mpris)|demo\.activity|arinn-plugin-(?:demo|chrome|desktop|mpv)", text):
                 errors.append(f"{path.relative_to(ROOT)}: product/platform routing in core")
         if path.suffix == ".qml":

@@ -19,6 +19,13 @@ The allowlist lives in `scripts/ci-scope.py`; it is not a blanket exception for
 production QML, `tests/ui/main.cpp`, CMake files, manifests and workflow changes
 retain full checks. A native path selects full native checks even among lightweight paths; changed website/capture inputs still receive their corresponding checks.
 
+An edit to the shell's `Main.qml`, UI QML, JavaScript, module declarations,
+fonts or translation source keeps `native=true` and also selects `visual=true`.
+The native check repeats selected remote-control tests in Russian with the
+packaged catalogue. English and Russian both exercise track replacement,
+session reordering, seek feedback, literal tab titles, queue updates and
+the available width for controls. These assertions complement the captures.
+
 The classifier reads the PR merge commit's first-parent diff with rename
 tracking disabled, so both the old and new paths of a rename are considered.
 Unknown paths select full checks. An empty/undiscoverable PR diff selects native, website and render checks, since their inputs cannot be ruled out. Non-PR events always

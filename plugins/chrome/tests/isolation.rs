@@ -106,14 +106,24 @@ fn unit_path(name: &str) -> OwnedObjectPath {
     .try_into()
     .unwrap()
 }
+
+// Only NoSuchUnit confirms absence. UnknownObject can mean a missing manager.
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "org.freedesktop.systemd1")]
+enum UnitError {
+    NoSuchUnit(String),
+    #[zbus(error)]
+    ZBus(zbus::Error),
+}
+
 #[zbus::interface(name = "org.freedesktop.systemd1.Manager")]
 impl Manager {
-    async fn get_unit(&self, name: &str) -> zbus::fdo::Result<OwnedObjectPath> {
+    async fn get_unit(&self, name: &str) -> Result<OwnedObjectPath, UnitError> {
         let unit = self.unit.lock().unwrap();
         if unit.as_ref().is_some_and(|unit| unit.name == name) {
             Ok(unit_path(name))
         } else {
-            Err(zbus::fdo::Error::UnknownObject("missing".into()))
+            Err(UnitError::NoSuchUnit("missing".into()))
         }
     }
     #[zbus(name = "GetUnitByPID")]

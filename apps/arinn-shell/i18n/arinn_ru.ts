@@ -1089,10 +1089,6 @@
         <translation>Закрыть %1</translation>
     </message>
     <message>
-        <source>OK — open · Menu — actions</source>
-        <translation>OK — открыть · Меню — действия</translation>
-    </message>
-    <message>
         <source>Running</source>
         <translation>Запущенные</translation>
     </message>
@@ -1127,6 +1123,26 @@
     <message>
         <source>Service</source>
         <translation>Сервис</translation>
+    </message>
+    <message>
+        <source>Menu — edit shortcut</source>
+        <translation>Меню — изменить ярлык</translation>
+    </message>
+    <message>
+        <source>OK — actions</source>
+        <translation>OK — действия</translation>
+    </message>
+    <message>
+        <source>Hold OK for actions · Menu — edit shortcut</source>
+        <translation>Удерживайте OK для действий · Меню — изменить ярлык</translation>
+    </message>
+    <message>
+        <source>Hold OK for actions</source>
+        <translation>Удерживайте OK для действий</translation>
+    </message>
+    <message>
+        <source>OK — open · Hold OK for actions</source>
+        <translation>OK — открыть · Удерживайте OK для действий</translation>
     </message>
 </context>
 <context>
@@ -1573,6 +1589,10 @@
         <source>Continue from %1</source>
         <translation>Продолжить с %1</translation>
     </message>
+    <message>
+        <source>No access</source>
+        <translation>Нет доступа</translation>
+    </message>
 </context>
 <context>
     <name>Main</name>
@@ -1882,10 +1902,6 @@
         <translation>миниатюра</translation>
     </message>
     <message>
-        <source>Left/Right — 10 seconds · OK — pause</source>
-        <translation>Влево/вправо — 10 секунд · OK — пауза</translation>
-    </message>
-    <message>
         <source>Playback</source>
         <translation>Воспроизведение</translation>
     </message>
@@ -1908,6 +1924,34 @@
     <message>
         <source>Next</source>
         <translation>Следующий</translation>
+    </message>
+    <message>
+        <source>OK — pause</source>
+        <translation>OK — пауза</translation>
+    </message>
+    <message>
+        <source>OK — resume</source>
+        <translation>OK — продолжить</translation>
+    </message>
+    <message>
+        <source>Left/Right — %1 seconds · %2</source>
+        <translation>Влево/вправо — %1 секунд · %2</translation>
+    </message>
+    <message>
+        <source>OK — previous</source>
+        <translation>OK — предыдущий</translation>
+    </message>
+    <message>
+        <source>OK — next</source>
+        <translation>OK — следующий</translation>
+    </message>
+    <message>
+        <source>OK — select subtitles</source>
+        <translation>OK — выбрать субтитры</translation>
+    </message>
+    <message>
+        <source>OK — select audio</source>
+        <translation>OK — выбрать звуковую дорожку</translation>
     </message>
 </context>
 <context>
@@ -2574,6 +2618,10 @@
     <message>
         <source>Something went wrong. Try again.</source>
         <translation>Что-то пошло не так. Повторите попытку.</translation>
+    </message>
+    <message>
+        <source>Resume</source>
+        <translation>Продолжить</translation>
     </message>
 </context>
 <context>

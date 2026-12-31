@@ -239,7 +239,7 @@ TestCase {
         compare(child("poster-d").text, "Delta");
         compare(child("missingLabel-d").text, "No file");
         compare(child("missing-d").height, 40);
-        verify(child("missing-d").y > child("poster-d").height * 0.7);
+        verify(child("missing-d").mapToItem(child("poster-d"), 0, 0).y > child("poster-d").height);
         keyClick(Qt.Key_Right);
         keyClick(Qt.Key_Right);
         focused("poster-d");
@@ -528,10 +528,14 @@ TestCase {
         const beside = child("poster-b").mapToItem(library, 0, 0);
         compare(beside.x, 370);
         compare(beside.y, 310);
-        tryCompare(child("poster-e").parent, "y", 427 + 48);
+        // A retained entry reserves only the space its extra status needs.
+        const missingCell = child("poster-d").parent;
+        const badge = child("missing-d");
+        const rowHeight = Math.max(427, badge.mapToItem(missingCell, 0, badge.height).y);
+        tryCompare(child("poster-e").parent, "y", rowHeight + 48);
         const below = child("poster-e").mapToItem(library, 0, 0);
         compare(below.x, 120);
-        compare(below.y, 310 + 427 + 48);
+        compare(below.y, 310 + rowHeight + 48);
         // No artwork URL: the generic plate with the glyph and the title.
         compare(findChild(library, "posterMark-a"), null);
         compare(child("posterPlate-a").visible, true);
@@ -1054,6 +1058,33 @@ TestCase {
         keyClick(Qt.Key_Down); focused("poster-film");
         keyClick(Qt.Key_Up); focused("tab-films");
     }
+    function test_offline_folder_with_retained_title_card() {
+        const fixture = foldersFixture();
+        fixture.folderEntries.push({id: "retained", folderId: "offline", title: "Last winter in the mountains",
+                                    year: 2023, kind: "film", missing: true, noArt: true});
+        createLibrary(fixture);
+        focused("libraryMode-folders");
+        keyClick(Qt.Key_Down); focused("poster-root");
+        keyClick(Qt.Key_Right); focused("poster-offline");
+        keyClick(Qt.Key_Return); focused("poster-retained");
+        const warning = child("libraryFolderUnavailable");
+        verify(warning.visible);
+        verify(child("libraryStage").y >= warning.y + warning.height + 24);
+        const badge = child("missing-retained");
+        const label = child("missingLabel-retained");
+        compare(label.text, "No access");
+        verify(label.font.pixelSize >= 26);
+        verify(!label.truncated);
+        const year = child("posterYear-retained");
+        verify(badge.mapToItem(year, 0, 0).y >= year.height);
+        const title = child("posterArtTitle-retained");
+        verify(badge.mapToItem(title, 0, 0).y > title.height);
+        const caption = child("posterCaption-retained");
+        verify(badge.mapToItem(caption, 0, badge.height).y <= caption.height);
+        keyClick(Qt.Key_Escape); focused("poster-offline");
+        compare(child("libraryStage").y, 282);
+    }
+
     function test_empty_and_unavailable_folders_remain_navigable() {
         createLibrary(foldersFixture());
         focused("libraryMode-folders");
@@ -1063,6 +1094,7 @@ TestCase {
         keyClick(Qt.Key_Return); tryCompare(library, "currentFolderId", "offline");
         focused("libraryFolderBack");
         verify(child("libraryFolderUnavailable").visible);
+        verify(!child("libraryFolderEmpty").visible);
         keyClick(Qt.Key_Escape); focused("poster-offline");
         library.openEntry("root"); focused("poster-nested");
         keyClick(Qt.Key_Right); focused("poster-empty");

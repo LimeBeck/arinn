@@ -75,6 +75,7 @@ TestCase {
         home.favoriteEntries = [{id: "missing", title: "Unavailable favorite", pinned: true,
                                 providerId: "fixture", launchable: false, unavailable: true}];
         child("entry-missing").forceActiveFocus(); focused("entry-missing");
+        compare(child("favoritesHint").text, "OK — actions");
         keyClick(Qt.Key_Return);
         tryCompare(home,"tileActionsOpen",true); focused("favoriteAction");
         compare(entries.count,0);
@@ -136,14 +137,36 @@ TestCase {
         wait(50);
         verify(!home.tileActionsOpen);
         focused("entry-f");
-        verify(child("tileHint").visible);
-        compare(child("tileHint").text, "OK — open · Menu — actions");
+        const hint = child("favoritesHint");
+        verify(hint.visible);
+        compare(hint.text, "OK — open · Hold OK for actions");
+        verify(hint.font.pixelSize >= 26);
+        const label = child("favoritesLabel");
+        verify(hint.x > label.x + label.contentWidth);
+        verify(hint.mapToItem(home, 0, hint.height).y < child("entry-f").mapToItem(home, 0, 0).y);
+        verify(hint.mapToItem(home, 0, hint.height).y < child("newLabel").mapToItem(home, 0, 0).y);
         keyClick(Qt.Key_Menu);
         tryCompare(home, "navOpen", true);
+        verify(!hint.visible);
         verify(!home.tileActionsOpen);
         keyClick(Qt.Key_Escape); tryCompare(home, "navOpen", false);
         focused("entry-f");
     }
+    function test_shortcut_hint_only_advertises_available_actions() {
+        home.shortcutManagement = true;
+        home.applicationEntries = [{id: "site", title: "Site", group: "online", webShortcut: true, providerId: "fixture"}];
+        home.selectSection(3);
+        focused("entry-site");
+        const hint = child("group-onlineHint");
+        compare(hint.text, "Menu — edit shortcut");
+        home.actionsEnabled = true;
+        compare(hint.text, "Hold OK for actions · Menu — edit shortcut");
+        home.shortcutManagement = false;
+        compare(hint.text, "OK — open · Hold OK for actions");
+        home.actionsEnabled = false;
+        verify(!hint.visible);
+    }
+
     // CL-3a: Close beside an application's Continue card, 16 px from it;
     // → reaches it, the next → the first media card.
     function test_continue_close_button_beside_the_application_card() {
@@ -1033,7 +1056,7 @@ TestCase {
         home.currentServiceSubtitle = "video.example · Return";
         home.continueEntries = [{id: "m", title: "Same title", kind: "media", serviceId: "tab-1", running: true}];
         child("entry-current-service").forceActiveFocus();
-        keyClick(Qt.Key_MediaPause);
+        realKeys.send(home, Qt.Key_MediaPause);
         compare(playPauses.count, 1);
         compare(playPauses.signalArguments[0][0], "m");
         compare(playPauses.signalArguments[0][1], "pause");

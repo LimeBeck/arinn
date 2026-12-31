@@ -147,7 +147,13 @@ with ink text, and the selected tab has an Ember dot under its label
 [#761](https://github.com/LimeBeck/arinn/issues/761)). The poster grid starts at top 282, inset 28px, so the
 first poster is at left 120, top 310. Posters are 210×315 with a 10px radius,
 in seven columns unless `columns` is set, with a 40px column gap and a 48px
-row gap. Focus lifts the poster from its bottom edge with the rim and the mat
+row gap. An unavailable folder pushes the top of the grid 24 px below the
+warning. A missing entry has a 26 px status below the title and metadata.
+The row grows to fit this line and scrolling includes it. When the containing
+folder is offline, the label says “No access”. An empty offline folder shows
+only the connection warning.
+
+Focus lifts the poster from its bottom edge with the rim and the mat
 (Hearth light brief, *Focus*). Detail replaces the grid: a full-bleed backdrop,
 a left scrim, a sentence-case Onest eyebrow, a Playfair Display 104px title
 ([ADR-0137](../adr/0137-playfair-display-for-content-titles.md)), meta,
@@ -157,7 +163,7 @@ Loaded posters and stills use the same rounded shape as their plates (10px
 and 12px respectively). A local Canvas slot reuses `artwork.js` for clipping
 and centre cropping on software and accelerated renderers; the fallback stays
 until that canvas has painted the current source, and source changes release
-the previous image. Focus rings, progress and missing-file labels remain above
+the previous image. Focus rings, progress and episode status remain above
 the image. The episode viewport includes 16px of focus room for the scale/lift;
 offsetting its row preserves the normal first-still position while keeping the
 first and last focused stills inside the clip. Pixel tests cover all four

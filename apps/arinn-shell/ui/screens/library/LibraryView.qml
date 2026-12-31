@@ -974,17 +974,19 @@ FocusScope {
         elide: Text.ElideLeft
     }
     Ui.UiText {
+        id: folderWarning
         objectName: "libraryFolderUnavailable"
+        width: root.width - root.marginLeft - Ui.Theme.safeRight
         x: root.marginLeft; y: 264
         visible: root.folderMode && !!root.currentFolder && !!root.currentFolder.missing && !root.detailOpen
         text: qsTr("Folder unavailable · check the connection")
-        font.pixelSize: 24
+        role: "meta"
         color: Ui.Theme.error
     }
     Ui.UiText {
         objectName: "libraryFolderEmpty"
         x: root.marginLeft; y: 390
-        visible: root.folderEmpty
+        visible: root.folderEmpty && !folderWarning.visible
         text: qsTr("There are no videos in this folder yet")
         font.pixelSize: 36
         color: Ui.Theme.textHint
@@ -1035,7 +1037,7 @@ FocusScope {
     Item {
         id: libraryStage
         objectName: "libraryStage"
-        y: 282
+        y: folderWarning.visible ? folderWarning.y + folderWarning.height + 24 : 282
         width: parent.width
         height: parent.height - y - (root.folderMode && root.folderTrail.length ? 124 : 0)
         clip: true
@@ -1126,7 +1128,7 @@ FocusScope {
                         readonly property bool posterHasSource: !modelData.noArt
                             && !!(modelData.artwork && String(modelData.artwork).length)
                         width: root.posterWidth
-                        height: 427
+                        height: poster.artworkHeight + poster.captionHeight
                         z: poster.activeFocus ? 2 : 0
                         function focusPoster() {
                             Ui.Focus.take(poster);
@@ -1158,7 +1160,10 @@ FocusScope {
                             onActivated: root.openEntry(modelData.id)
                             artworkHeight: root.posterHeight
                             captionGap: 16
-                            captionHeight: 112
+                            // Keep a status line below the title and year. Grid and
+                            // reveal calculations use the same extended cell height.
+                            captionHeight: modelData.missing
+                                ? Math.max(112, captionGap + missingBadge.y + missingBadge.height) : 112
                             artwork: cell.posterHasSource ? modelData.artwork : ""
                             artworkFrame.cache: false
                             artworkFrame.placeholderColor: "transparent"
@@ -1234,46 +1239,12 @@ FocusScope {
                                     }
                                 }
                             }
-                            artworkStatus: Item {
-                                anchors.fill: parent
-                                Rectangle {
-                                    objectName: "missing-" + modelData.id
-                                    visible: !!modelData.missing
-                                    z: 40
-                                    x: 14
-                                    y: parent.height - height - 14
-                                    height: 40
-                                    radius: 20
-                                    width: Math.min(parent.width - 28, missingRow.implicitWidth + 20)
-                                    color: Qt.rgba(8 / 255, 9 / 255, 11 / 255, 0.72)
-                                    Row {
-                                        id: missingRow
-                                        anchors.centerIn: parent
-                                        spacing: 6
-                                        Text {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: "!"
-                                            font.pixelSize: 18
-                                            font.weight: 700
-                                            color: Ui.Theme.error
-                                        }
-                                        Ui.UiText {
-                                            id: missingLabel
-                                            objectName: "missingLabel-" + modelData.id
-                                            text: modelData.kind === "folder" ? qsTr("Unavailable") : qsTr("No file")
-                                            font.pixelSize: 20
-                                            font.weight: 600
-                                            color: Ui.Theme.error
-                                        }
-                                    }
-                                }
-                            }
                             caption: Item {
                                 id: caption
                                 objectName: "posterCaption-" + modelData.id
                                 x: 4
                                 width: parent.width - 8
-                                height: 96
+                                height: poster.captionHeight - poster.captionGap
                                 Ui.UiText {
                                     id: posterLabel
                                     objectName: "posterLabel-" + modelData.id
@@ -1286,11 +1257,13 @@ FocusScope {
                                     elide: Text.ElideRight
                                 }
                                 Ui.UiText {
+                                    id: posterYear
+                                    visible: modelData.kind !== "folder" || !modelData.missing
                                     objectName: "posterYear-" + modelData.id
                                     anchors.top: posterLabel.bottom
                                     anchors.topMargin: 4
                                     width: parent.width
-                                    text: modelData.kind === "folder" ? (modelData.missing ? qsTr("Unavailable") : qsTr("Folder"))
+                                    text: modelData.kind === "folder" ? qsTr("Folder")
                                         : modelData.year !== undefined && modelData.year !== null && String(modelData.year).length
                                           ? String(modelData.year) : (modelData.subtitle || "")
                                     font.pixelSize: 24
@@ -1298,6 +1271,31 @@ FocusScope {
                                     color: Ui.Theme.textHint
                                     maximumLineCount: 1
                                     elide: Text.ElideRight
+                                }
+                                Rectangle {
+                                    id: missingBadge
+                                    objectName: "missing-" + modelData.id
+                                    visible: !!modelData.missing
+                                    anchors.top: posterYear.visible && posterYear.text.length ? posterYear.bottom : posterLabel.bottom
+                                    anchors.topMargin: 4
+                                    height: 40
+                                    radius: 20
+                                    width: Math.min(parent.width, missingLabel.implicitWidth + 20)
+                                    color: Qt.rgba(8 / 255, 9 / 255, 11 / 255, 0.86)
+                                    Ui.UiText {
+                                        id: missingLabel
+                                        objectName: "missingLabel-" + modelData.id
+                                        anchors.centerIn: parent
+                                        width: parent.width - 20
+                                        text: modelData.kind === "folder" ? qsTr("Unavailable")
+                                            : root.folderMode && root.currentFolder && root.currentFolder.missing
+                                              ? qsTr("No access") : qsTr("No file")
+                                        role: "meta"
+                                        font.weight: 600
+                                        color: Ui.Theme.error
+                                        wrapMode: Text.NoWrap
+                                        elide: Text.ElideRight
+                                    }
                                 }
                             }
                         }

@@ -1,0 +1,1 @@
+- Updated `zbus` to 5.19.2 and `zvariant` to 5.15.2 to fix D-Bus message handling vulnerabilities RUSTSEC-2026-0724, RUSTSEC-2026-0740 and RUSTSEC-2026-0741 ([#974](https://github.com/LimeBeck/arinn/issues/974)).

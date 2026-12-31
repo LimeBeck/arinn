@@ -55,6 +55,17 @@ rows rest on `Theme.plate`; in focus they take the white fill with ink text.
 The timeline has no ring: its knob shows only in focus. The current sheet
 option carries a check, Ember at rest and ink in focus. A focused timeline
 shows a seek plate.
+
+The 26 px hint names the focused OK action. Only a seekable timeline adds the
+seek step. An unavailable track list and an open sheet suppress the row hint.
+If track names leave too little room, the hint gets its own line. The timeline
+moves up with the controls. The chips share the available width and elide long
+names. The sheet wraps the names and scrolls with the focused row, keeping the
+close hint visible. For exceptionally long metadata the sheet elides after ten
+lines of label or three lines of detail. The top scrim covers the episode
+line before fading, and the lower scrim follows the height of the controls so
+timestamps and commands stay readable on bright video.
+
 `thumbnail` is an Assets1 image URL from the shell image cache. The plate,
 labelled thumbnail, stays until that image is ready. An empty URL, `NotFound`,
 `Unsupported` or any other error leaves the plate. Requesting the thumbnail

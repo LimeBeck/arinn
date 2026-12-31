@@ -75,6 +75,33 @@ TestCase {
     function init() { createView(); }
     function cleanup() { arm(null); }
 
+    function test_full_transport_stays_in_safe_area() {
+        view.availableActions = ["previous", "play", "pause", "playPause", "seek", "next", "stop"];
+        focused("action-play");
+        keyClick(Qt.Key_Left);
+        focused("action-previous");
+        const first = child("action-previous");
+        tryCompare(first, "scale", first.focusScale);
+        verify(first.mapToItem(view, 0, 0).x >= Ui.Theme.safeLeft);
+        for (const name of ["play", "seek", "next", "stop"]) {
+            keyClick(Qt.Key_Right);
+            const button = child("action-" + name);
+            compare(button.activeFocus, true, name);
+            tryCompare(button, "scale", button.focusScale);
+            verify(waitForPolish(child("transportRow")));
+            verify(button.mapToItem(view, button.width, 0).x <= view.width - Ui.Theme.safeRight);
+            verify(!button.labelItem.truncated);
+        }
+        keyClick(Qt.Key_Return);
+        compare(stops.count, 1);
+        view.operationState = "pending";
+        verify(waitForPolish(child("transportRow")));
+        const stop = child("action-stop");
+        verify(stop.mapToItem(view, stop.width, 0).x <= view.width - Ui.Theme.safeRight);
+        keyClick(Qt.Key_Return);
+        compare(stops.count, 1);
+    }
+
     function test_play_and_pause() {
         focused("action-play");
         compare(child("sessionTitle").text, "Fixture title");
@@ -84,24 +111,36 @@ TestCase {
         compare(child("durationLabel").text, "2:05");
         compare(child("progressTrack").fraction, 65000000 / 125000000);
         verify(Qt.colorEqual(child("artworkPlate").color, "#336699"));
+        const control = child("action-play");
+        compare(control.text, "Pause");
         keyClick(Qt.Key_Return);
-        compare(plays.count, 1);
-        compare(pauses.count, 0);
-        keyClick(Qt.Key_Right);
-        focused("action-pause");
-        keyClick(Qt.Key_Space);
         compare(pauses.count, 1);
-        keyClick(Qt.Key_Right);
-        focused("action-playPause");
+        compare(plays.count, 0);
+        view.playbackState = "paused";
+        compare(control.activeFocus, true);
+        compare(control.text, "Resume");
+        keyClick(Qt.Key_Space);
+        compare(plays.count, 1);
+        view.availableActions = ["playPause"];
+        compare(control.activeFocus, true);
+        compare(control.text, "Resume");
         keyClick(Qt.Key_Enter);
         compare(toggles.count, 1);
-        compare(plays.count, 1);
+        view.playbackState = "playing";
+        compare(control.text, "Pause");
+        keyClick(Qt.Key_Return);
+        compare(toggles.count, 2);
         view.availableActions = ["pause"];
-        tryCompare(child("action-play"), "visible", false);
-        compare(plays.count, 1);
-        focused("action-pause");
+        compare(control.text, "Pause");
         keyClick(Qt.Key_Return);
         compare(pauses.count, 2);
+        view.availableActions = ["play"];
+        compare(control.text, "Play");
+        keyClick(Qt.Key_Return);
+        compare(plays.count, 2);
+        view.availableActions = ["stop"];
+        tryCompare(control, "visible", false);
+        focused("action-stop");
         view.durationUs = -1;
         compare(child("durationLabel").text, "—");
         compare(child("progressTrack").fraction, 0);
@@ -116,9 +155,6 @@ TestCase {
         focused("action-play");
         compare(nexts.count, 0);
         compare(plays.count, 0);
-        focused("action-play");
-        keyClick(Qt.Key_Right); focused("action-pause");
-        keyClick(Qt.Key_Right); focused("action-playPause");
         keyClick(Qt.Key_Right); focused("action-seek");
         keyClick(Qt.Key_Right); focused("action-stop");
         keyClick(Qt.Key_Return);
@@ -129,6 +165,10 @@ TestCase {
 
     function test_seek_intent_and_disabled_seek() {
         focused("action-play");
+        keyClick(Qt.Key_Right); focused("action-seek");
+        keyClick(Qt.Key_Return);
+        focused("seekTrack");
+        keyClick(Qt.Key_Down); focused("action-seek");
         keyClick(Qt.Key_Up);
         focused("seekTrack");
         keyClick(Qt.Key_Right);
@@ -214,19 +254,19 @@ TestCase {
         view.sessionState = "ready";
         focused("action-play");
         keyClick(Qt.Key_Return);
-        compare(plays.count, 1);
+        compare(pauses.count, 1);
     }
 
     // ADR-0079: media keys, including a configured play_pause binding.
     function test_media_keys_request_actions() {
         focused("action-play");
-        keyClick(Qt.Key_MediaTogglePlayPause);
+        realKeys.send(view, Qt.Key_MediaTogglePlayPause);
         compare(toggles.count, 1);
-        keyClick(Qt.Key_MediaPause);
+        realKeys.send(view, Qt.Key_MediaPause);
         compare(pauses.count, 1);
-        keyClick(Qt.Key_MediaPlay);
+        realKeys.send(view, Qt.Key_MediaPlay);
         compare(plays.count, 1);
-        keyClick(Qt.Key_MediaStop);
+        realKeys.send(view, Qt.Key_MediaStop);
         compare(stops.count, 1);
         compare(backs.count, 0);
     }
@@ -293,6 +333,7 @@ TestCase {
         compare(child("operationBanner").visible, false);
         compare(child("action-play").busy, true);
         keyClick(Qt.Key_Return);
+        compare(pauses.count, 0);
         compare(plays.count, 0);
         view.operationState = "succeeded";
         tryCompare(child("operationPending"), "visible", false);

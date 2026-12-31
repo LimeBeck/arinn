@@ -15,6 +15,7 @@ TestCase {
     when: windowShown
 
     property var player
+    Rectangle { anchors.fill: parent; color: "white" }
     Component {
         id: factory
         Player.PlayerView {
@@ -123,6 +124,119 @@ TestCase {
         compare(child("statusPane").visible, false)
         compare(child("osd").visible, true)
         compare(child("trackSheet").visible, false)
+    }
+
+    function test_hint_tracks_the_command_under_focus() {
+        const hint = child("osdHint")
+        compare(hint.text, "Left/Right — 10 seconds · OK — resume")
+        verify(hint.font.pixelSize >= 26)
+        player.seekSupported = false
+        compare(hint.text, "OK — resume")
+        keyClick(Qt.Key_Return)
+        compare(plays.count, 1)
+        player.playing = true
+        compare(hint.text, "OK — pause")
+        player.seekSupported = true
+        player.canPrevious = player.canNext = true
+        keyClick(Qt.Key_Down)
+        compare(hint.text, "OK — pause")
+        keyClick(Qt.Key_Right)
+        compare(hint.text, "OK — previous")
+        keyClick(Qt.Key_Right)
+        compare(hint.text, "OK — next")
+        keyClick(Qt.Key_Right)
+        compare(hint.text, "OK — select subtitles")
+        keyClick(Qt.Key_Return)
+        verify(!hint.visible)
+        keyClick(Qt.Key_Escape)
+        keyClick(Qt.Key_Right)
+        compare(hint.text, "OK — select audio")
+        player.audioTracks = []
+        verify(!hint.visible)
+        keyClick(Qt.Key_Left)
+        player.subtitleTracks = []
+        verify(!hint.visible)
+    }
+
+    function test_long_tracks_leave_room_for_hint_and_each_other() {
+        player.canPrevious = player.canNext = true
+        player.subtitleTracks = [{id:"s1", label:"Русские для слабослышащих"}]
+        player.audioTracks = [{id:"a1", label:"Русский · Дубляж · Dolby Digital 5.1"}]
+        const audio = child("audioPill")
+        const subs = child("subtitlePill")
+        const hint = child("osdHint")
+        const row = child("pillRow")
+        for (const focus of ["timeline", "subtitles", "audio"]) {
+            player.osdFocus = focus
+            verify(waitForPolish(audio.parent))
+            const right = audio.mapToItem(row, audio.width, 0).x
+            verify(right <= row.width)
+            verify(subs.x + subs.width < audio.x)
+            verify(right < hint.x || hint.y >= audio.y + audio.height)
+            verify(!hint.truncated)
+        }
+        player.audioTracks = [{id:"a1", label:"Descriptive audio ".repeat(6)}]
+        verify(waitForPolish(audio.parent))
+        verify(child("audioPillLabel").truncated)
+        verify(audio.mapToItem(row, audio.width, 0).x <= row.width)
+        keyClick(Qt.Key_Return)
+        compare(player.sheetKind, "audio")
+        const label = child("sheetLabel")
+        compare(label.text, player.audioTracks[0].label)
+        verify(label.lineCount > 1)
+        verify(!label.truncated)
+    }
+
+    function test_track_sheet_follows_focus_past_long_labels() {
+        const tracks = [{ id: "a1", label: "Commentary".repeat(64), detail: "5.1 ".repeat(80) }]
+        for (let n = 2; n <= 10; ++n)
+            tracks.push({ id: "a" + n, label: "Track " + n })
+        player.audioTracks = tracks
+        player.osdFocus = "audio"
+        keyClick(Qt.Key_Return)
+        compare(player.sheetKind, "audio")
+        const list = child("sheetTracks")
+        const hint = child("sheetCloseHint")
+        function visibleRow(index) {
+            const row = list.currentItem
+            return row && row.index === index && row.sheetRowFocused
+                && row.mapToItem(list, 0, 0).y >= 0
+                && row.mapToItem(list, 0, row.height).y <= list.height
+                && list.y + list.height <= hint.y
+                && hint.mapToItem(player, 0, hint.height).y <= player.height - 64
+        }
+        tryVerify(() => visibleRow(0))
+        for (let i = 1; i < tracks.length; ++i) {
+            keyClick(Qt.Key_Down)
+            tryVerify(() => visibleRow(i))
+        }
+        for (let i = tracks.length - 2; i >= 0; --i) {
+            keyClick(Qt.Key_Up)
+            tryVerify(() => visibleRow(i))
+        }
+        keyClick(Qt.Key_Escape)
+        player.subtitleTracks = tracks
+        player.subtitleTrackId = tracks[tracks.length - 1].id
+        player.osdFocus = "subtitles"
+        keyClick(Qt.Key_Return)
+        compare(player.sheetKind, "subtitles")
+        tryVerify(() => visibleRow(tracks.length - 1))
+        assertNoCommands()
+    }
+
+    function test_white_video_stays_dark_behind_text_only() {
+        player.pictureStandIn = false
+        player.episodeLine = "S1 E4 · In the fog"
+        player.timelineSupported = false
+        verify(waitForRendering(player))
+        const pixels = grabImage(suite)
+        for (const name of ["titleLabel", "episodeLabel", "clockLabel", "durationLabel", "osdHint"]) {
+            const label = child(name)
+            const y = Math.floor(label.mapToItem(suite, 0, label.height / 2).y)
+            // #c1bdb8, the dimmest label, needs a grey of #4b4b4b or darker.
+            verify(pixels.red(60, y) <= 75, name)
+        }
+        compare(pixels.red(60, 540), 255)
     }
 
     function test_picture_stand_in_and_plate_fills() {

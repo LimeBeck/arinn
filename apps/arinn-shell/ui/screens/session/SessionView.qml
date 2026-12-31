@@ -61,7 +61,45 @@ FocusScope {
     }
     readonly property string positionLabelText: formatUs(positionUs)
     readonly property string durationLabelText: formatUs(durationUs)
+    // One stable focus target even when a snapshot changes play to pause.
+    // Prefer an explicit direction. A toggle-only source still works, and a
+    // one-way source keeps its only command even in an unusual state.
+    readonly property string playbackAction: {
+        const wanted = playbackState === "playing" ? "pause" : "play";
+        if (allows(wanted)) return wanted;
+        if (allows("playPause")) return "playPause";
+        if (allows("play")) return "play";
+        if (allows("pause")) return "pause";
+        return "";
+    }
+    readonly property string playbackCommand: {
+        if (playbackAction === "pause" || (playbackAction === "playPause" && playbackState === "playing"))
+            return qsTr("Pause");
+        if (playbackState === "paused") return qsTr("Resume");
+        if (playbackAction === "playPause" && playbackState !== "stopped")
+            return qsTr("Play/Pause");
+        return qsTr("Play");
+    }
     property Item actionAnchor: null
+
+    component SessionAction: Ui.ActionButton {
+        id: control
+        required property string command
+        visible: command !== "" && root.allows(command)
+        enabled: visible
+        busy: root.operationPending
+        pointerMode: root.pointerMode
+        hoverFocusEnabled: root.hoverFocusEnabled
+        maximumWidth: transportRow.buttonLimit
+        Keys.onPressed: event => root.acceptBack(event)
+        onActivated: {
+            if (!root.allows(command)) return;
+            if (command === "seek") {
+                root.actionAnchor = control;
+                Ui.Focus.take(seekTrack);
+            } else root.request(command);
+        }
+    }
 
     signal playRequested()
     signal pauseRequested()
@@ -91,13 +129,13 @@ FocusScope {
         return minutes + ":" + pad(seconds);
     }
     function visualButtons() {
-        return [previousButton, playButton, pauseButton, playPauseButton, seekButton, nextButton, stopButton];
+        return [previousButton, playButton, seekButton, nextButton, stopButton];
     }
     function enabledButtons() {
         return visualButtons().filter(button => button.enabled);
     }
     function preferredButton() {
-        const preferred = [playButton, pauseButton, playPauseButton, previousButton, seekButton, nextButton, stopButton];
+        const preferred = [playButton, previousButton, seekButton, nextButton, stopButton];
         for (let i = 0; i < preferred.length; ++i)
             if (preferred[i].enabled) return preferred[i];
         return null;
@@ -348,91 +386,43 @@ FocusScope {
                 Row {
                     id: transportRow
                     objectName: "transportRow"
+                    // Leave room for the focus scale at both safe edges.
+                    x: 8
+                    width: parent.width - 16
                     spacing: 16
+                    readonly property int count: Math.max(1, visibleChildren.length)
+                    readonly property real buttonLimit: (width - (count - 1) * spacing) / count
                     visible: root.hasSession
-                    Ui.ActionButton {
+                    SessionAction {
                         id: previousButton
                         objectName: "action-previous"
+                        command: "previous"
                         text: qsTr("Previous")
-                        visible: root.allows("previous")
-                        enabled: root.allows("previous")
-                        busy: root.operationPending
-                        pointerMode: root.pointerMode
-                        hoverFocusEnabled: root.hoverFocusEnabled
-                        Keys.onPressed: event => root.acceptBack(event)
-                        onActivated: root.request("previous")
                     }
-                    Ui.ActionButton {
+                    SessionAction {
                         id: playButton
                         objectName: "action-play"
-                        text: qsTr("Play")
-                        visible: root.allows("play")
-                        enabled: root.allows("play")
-                        busy: root.operationPending
-                        pointerMode: root.pointerMode
-                        hoverFocusEnabled: root.hoverFocusEnabled
-                        Keys.onPressed: event => root.acceptBack(event)
-                        onActivated: root.request("play")
+                        command: root.playbackAction
+                        text: root.playbackCommand
+                        labels: [qsTr("Play"), qsTr("Pause"), qsTr("Resume")]
                     }
-                    Ui.ActionButton {
-                        id: pauseButton
-                        objectName: "action-pause"
-                        text: qsTr("Pause")
-                        visible: root.allows("pause")
-                        enabled: root.allows("pause")
-                        busy: root.operationPending
-                        pointerMode: root.pointerMode
-                        hoverFocusEnabled: root.hoverFocusEnabled
-                        Keys.onPressed: event => root.acceptBack(event)
-                        onActivated: root.request("pause")
-                    }
-                    Ui.ActionButton {
-                        id: playPauseButton
-                        objectName: "action-playPause"
-                        text: qsTr("Play/Pause")
-                        visible: root.allows("playPause")
-                        enabled: root.allows("playPause")
-                        busy: root.operationPending
-                        pointerMode: root.pointerMode
-                        hoverFocusEnabled: root.hoverFocusEnabled
-                        Keys.onPressed: event => root.acceptBack(event)
-                        onActivated: root.request("playPause")
-                    }
-                    Ui.ActionButton {
+                    SessionAction {
                         id: seekButton
                         objectName: "action-seek"
+                        command: "seek"
                         text: qsTr("Seek")
-                        visible: root.allows("seek")
-                        enabled: root.allows("seek")
-                        busy: root.operationPending
-                        pointerMode: root.pointerMode
-                        hoverFocusEnabled: root.hoverFocusEnabled
-                        Keys.onPressed: event => root.acceptBack(event)
-                        onActivated: if (root.allows("seek")) Ui.Focus.take(seekTrack)
                     }
-                    Ui.ActionButton {
+                    SessionAction {
                         id: nextButton
                         objectName: "action-next"
+                        command: "next"
                         text: qsTr("Next")
-                        visible: root.allows("next")
-                        enabled: root.allows("next")
-                        busy: root.operationPending
-                        pointerMode: root.pointerMode
-                        hoverFocusEnabled: root.hoverFocusEnabled
-                        Keys.onPressed: event => root.acceptBack(event)
-                        onActivated: root.request("next")
                     }
-                    Ui.ActionButton {
+                    SessionAction {
                         id: stopButton
                         objectName: "action-stop"
+                        command: "stop"
                         text: qsTr("Stop")
-                        visible: root.allows("stop")
-                        enabled: root.allows("stop")
-                        busy: root.operationPending
-                        pointerMode: root.pointerMode
-                        hoverFocusEnabled: root.hoverFocusEnabled
-                        Keys.onPressed: event => root.acceptBack(event)
-                        onActivated: root.request("stop")
                     }
                 }
 

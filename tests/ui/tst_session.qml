@@ -394,4 +394,17 @@ TestCase {
         keyClick(Qt.Key_Left)
         compare(seeks.signalArguments[seeks.count - 1][0], 55000000)
     }
+
+    function test_pending_seek_is_scoped_to_registration() {
+        focused("action-play")
+        view.sessionId = "session:before"
+        keyClick(Qt.Key_Up)
+        focused("seekTrack")
+        keyClick(Qt.Key_Right)
+        keyClick(Qt.Key_Right)
+        compare(seeks.count, 1)
+        view.sessionId = "session:after"
+        wait(300)
+        compare(seeks.count, 1)
+    }
 }

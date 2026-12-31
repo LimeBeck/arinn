@@ -50,6 +50,10 @@ FocusScope {
         }
         observedTick = tick;
         observed = next;
+        // Publish the new order before moving focus. Return may arrive in
+        // this same event loop turn, before a deferred focus repair.
+        rankedSessions = rankSessions();
+        followSession();
     }
     // Focus belongs to a session, even when play/pause swaps the two
     // physical rows. Never move it from volume, power or another scope.
@@ -69,15 +73,13 @@ FocusScope {
         else if (within(lastFocused, mediaCard))
             focusedSession = nowPlaying ? nowPlaying.id : "";
     }
-    onSessionsChanged: {
-        observe();
-        Qt.callLater(followSession);
-    }
+    onSessionsChanged: observe()
     // A lost daemon forgets what was observed; the sessions it reports again
     // are primed anew.
     onConnectedChanged: {
         if (!connected) {
             observed = ({});
+            rankedSessions = [];
             primingTimer.stop();
         } else {
             primingTimer.restart();
@@ -91,7 +93,8 @@ FocusScope {
     // One precedence order (brief *Two sessions at once*): playing above
     // paused; then the change observed last; with none observed, the native
     // music session; otherwise the order given. No product is preferred.
-    readonly property var rankedSessions: {
+    property var rankedSessions: []
+    function rankSessions() {
         if (!connected) return [];
         const list = (sessions || []).filter(session => session && session.id
             && (session.state === "playing" || session.state === "paused"));

@@ -37,6 +37,7 @@ class MediaCatalog : public QObject {
       QStringList sessionActions READ sessionActions NOTIFY sessionChanged)
   Q_PROPERTY(QString operationState READ operationState NOTIFY operationChanged)
   Q_PROPERTY(QString selectedId READ selectedId NOTIFY sessionChanged)
+  Q_PROPERTY(QString transportKey READ transportKey NOTIFY sessionChanged)
   Q_PROPERTY(QString sessionArtwork READ sessionArtwork NOTIFY sessionChanged)
   Q_PROPERTY(bool windowAvailable READ windowAvailable NOTIFY sessionChanged)
   Q_PROPERTY(QString presentationState READ presentationState NOTIFY presentationChanged)
@@ -68,6 +69,7 @@ public:
   QStringList sessionActions() const;
   QString operationState() const { return m_operation; }
   QString selectedId() const;
+  QString transportKey() const;
   QString sessionArtwork() const;
   bool windowAvailable() const;
   QString presentationState() const { return m_presentation; }

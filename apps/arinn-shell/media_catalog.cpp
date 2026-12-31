@@ -364,6 +364,12 @@ QString MediaCatalog::selectedId() const {
   const auto *row = selected();
   return row ? row->id : QString();
 }
+QString MediaCatalog::transportKey() const {
+  // A card can outlive its provider registration. Never carry a pending
+  // seek or track choice across that boundary.
+  const auto *row = selected();
+  return row ? row->id + QLatin1Char(':') + row->generation : QString();
+}
 QString MediaCatalog::sessionArtwork() const {
   const auto *row = selected();
   if (!row)
@@ -622,6 +628,7 @@ void MediaCatalog::publish(bool presentationOnly) {
         {QStringLiteral("next"), row.wireActions.contains(QStringLiteral("next"))}};
     if (row.stale) {
       entry.insert(QStringLiteral("stale"), true);
+      entry.insert(QStringLiteral("enabled"), false);
       for (const auto *action : {"playPause", "previous", "next"})
         entry.insert(QString::fromLatin1(action), false);
     }
@@ -810,13 +817,25 @@ void MediaCatalog::readFeatures(const std::shared_ptr<Catalog> &catalog,
               finishCatalog(catalog, false);
               return;
             }
-            QStringList features;
+            auto map = catalog->providers.at(index).toMap();
             if (reply.type() != QDBusMessage::ErrorMessage &&
                 reply.signature() == QLatin1String("as") &&
-                !reply.arguments().isEmpty())
-              features = knownFeatures(reply.arguments().at(0).toStringList());
-            auto map = catalog->providers.at(index).toMap();
-            map.insert(QStringLiteral("features"), features);
+                !reply.arguments().isEmpty()) {
+              map.insert(QStringLiteral("features"),
+                         knownFeatures(reply.arguments().at(0).toStringList()));
+            } else if (reply.errorName() != QLatin1String("org.freedesktop.DBus.Error.UnknownMethod") &&
+                       reply.errorName() != QLatin1String("org.arinn.Error1.Unsupported")) {
+              // A legacy provider or a first read can use the base interface.
+              // A transient error must not revoke a known player's features.
+              const auto known = std::any_of(
+                  m_sessions.cbegin(), m_sessions.cend(), [&](const SessionRow &row) {
+                    return row.providerId == map.value(QStringLiteral("id")).toString() &&
+                           row.generation == map.value(QStringLiteral("generation")).toString() &&
+                           !row.features.isEmpty();
+                  });
+              if (known)
+                map.insert(QStringLiteral("featuresFailed"), true);
+            }
             catalog->providers[index] = map;
             readFeatures(catalog, index + 1);
           });
@@ -859,6 +878,10 @@ void MediaCatalog::readSessions(const std::shared_ptr<Catalog> &catalog,
     catalog->pageRevision = 0;
   }
   const auto provider = catalog->providers.at(index).toMap();
+  if (provider.value(QStringLiteral("featuresFailed")).toBool()) {
+    failProvider(catalog, index);
+    return;
+  }
   auto msg = QDBusMessage::createMethodCall(
       service, provider.value(QStringLiteral("path")).toString(),
       "org.arinn.Media1", "GetSessions");
@@ -1605,7 +1628,7 @@ void MediaCatalog::homeRequested(const QString &epoch, const QString &,
 }
 QVariantMap MediaCatalog::resumeTarget(const QString &id) const {
   const auto *row = findId(id);
-  if (!row || row->state != QLatin1String("stopped") || row->contentLocal.isEmpty())
+  if (!row || row->stale || row->state != QLatin1String("stopped") || row->contentLocal.isEmpty())
     return {};
   return {{QStringLiteral("provider"), row->contentProvider},
           {QStringLiteral("local"), row->contentLocal}};

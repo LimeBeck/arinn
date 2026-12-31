@@ -356,6 +356,7 @@ Window {
         backend.back();
     }
     function presentPlayer() {
+        if (mediaCatalog.stale) return;
         presentationReturning = false;
         presentationRequested = true;
         presentationFocusConfirmed = false;
@@ -476,7 +477,7 @@ Window {
             leavingPlayback = true;
             leavingBound.restart();
         }
-        if (mediaCatalog.sessionState !== "ready") {
+        if (mediaCatalog.stale || mediaCatalog.sessionState !== "ready") {
             if (sessionFromLibrary || sessionFromLaunch || mediaCatalog.sessionState === "loading") {
                 leavingWaitForSession = true;
                 leavingStopPending = true;
@@ -1356,7 +1357,7 @@ Window {
             visible: root.sessionOpen && !root.playerOpen
             enabled: root.sessionOpen && !root.playerOpen
             z: 5
-            sessionId: mediaCatalog.selectedId
+            sessionId: mediaCatalog.transportKey
             sessionState: mediaCatalog.sessionState
             artwork: mediaCatalog.sessionArtwork
             title: mediaCatalog.sessionTitle
@@ -1612,7 +1613,7 @@ Window {
             duration: mediaCatalog.durationUs < 0 ? 0 : mediaCatalog.durationUs / 1000000
             buffered: mediaCatalog.bufferedSeconds
             chapters: mediaCatalog.chapters
-            sessionId: mediaCatalog.selectedId
+            sessionId: mediaCatalog.transportKey
             operationFailed: mediaCatalog.operationState !== "" && mediaCatalog.operationState !== "pending"
                              && mediaCatalog.operationState !== "succeeded"
             playing: mediaCatalog.playbackState === "playing"

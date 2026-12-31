@@ -19,6 +19,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
+#include <QQuickItemGrabResult>
 #include <QQuickWindow>
 #include <QSignalSpy>
 #include <QScopeGuard>
@@ -903,13 +904,28 @@ private slots:
     auto home = window->findChild<QQuickItem *>(QStringLiteral("productionHome"));
     auto player = window->findChild<QQuickItem *>(QStringLiteral("productionPlayer"));
     QVERIFY(home && player);
+    const auto grab = [window]() -> QImage {
+      const auto image = window->grabWindow();
+      if (image.isNull() || image.hasAlphaChannel() ||
+          QGuiApplication::platformName() != QLatin1String("offscreen") ||
+          window->rendererInterface()->graphicsApi() != QSGRendererInterface::Software)
+        return image;
+      // Qt 6.8's software offscreen backing store is RGB32 even for an
+      // empty transparent window (#887). Capture the entire scene into
+      // an alpha-capable target. Check the window clear colour separately.
+      const auto result = window->contentItem()->grabToImage();
+      if (!result || !QTest::qWaitFor([&] { return !result->image().isNull(); }))
+        return {};
+      return result->image();
+    };
     for (int cycle = 0; cycle < 3; ++cycle) {
       QVERIFY(window->requestedFormat().alphaBufferSize() >= 8);
       window->setProperty("playerOpen", true);
       player->setProperty("osdVisible", false);
       QTest::qWait(50);
       QVERIFY(!home->isVisible());
-      const auto playback = window->grabWindow();
+      QCOMPARE(window->color().alpha(), 0);
+      const auto playback = grab();
       QVERIFY(!playback.isNull());
       window->setProperty("playerOpen", false);
       QTest::qWait(50);
@@ -919,7 +935,8 @@ private slots:
       QVERIFY(playback.width() > 10 && playback.height() > 10);
       QCOMPARE(playback.pixelColor(10, 10).alpha(), 0);
       QVERIFY(home->isVisible());
-      const auto opaque = window->grabWindow();
+      QCOMPARE(window->color().alpha(), 0);
+      const auto opaque = grab();
       QVERIFY(!opaque.isNull());
       QVERIFY(opaque.width() > 10 && opaque.height() > 10);
       QCOMPARE(opaque.pixelColor(10, 10).alpha(), 255);
@@ -1499,8 +1516,6 @@ private slots:
             [&](const QList<QQmlError> &warnings) {
               for (const auto &warning : warnings) {
                 const auto text = warning.toString();
-                if (text.contains(QStringLiteral("qrc:/brand/")))
-                  continue;
                 problems.append(text);
               }
             });
@@ -1596,12 +1611,18 @@ private slots:
     MediaCatalog catalog;
     QTRY_COMPARE(catalog.sessionTitle(), QStringLiteral("Before"));
     const auto id = catalog.selectedId();
+    const auto initialKey = catalog.transportKey();
+    daemon.providers[0].generation = daemon.pageGeneration = QStringLiteral("next");
+    catalog.refresh();
+    QTRY_VERIFY(catalog.transportKey() != initialKey);
+    QCOMPARE(catalog.selectedId(), id);
     daemon.rejectSessions = true;
     catalog.refresh();
     QTRY_VERIFY(catalog.stale());
     QCOMPARE(catalog.selectedId(), id);
     QCOMPARE(catalog.continueEntries().size(), 1);
     QVERIFY(catalog.sessionEntries().first().toMap().value("stale").toBool());
+    QCOMPARE(catalog.continueEntries().first().toMap().value("enabled"), QVariant(false));
     QVERIFY(catalog.sessionActions().isEmpty());
     catalog.play();
     catalog.sessionAction(id, QStringLiteral("play"));
@@ -1638,6 +1659,14 @@ private slots:
                                       QDBusConnection::SubPath));
     MediaCatalog catalog;
     QTRY_COMPARE(catalog.audioTrackId(), QStringLiteral("a1"));
+    daemon.rejectFeatures = true;
+    catalog.refresh();
+    QTRY_VERIFY(catalog.stale());
+    QVERIFY(catalog.playerSession());
+    QCOMPARE(catalog.audioTrackId(), QStringLiteral("a1"));
+    daemon.rejectFeatures = false;
+    QTRY_VERIFY(!catalog.stale());
+    QVERIFY(catalog.playerSession());
     daemon.rejectTracks = true;
     ++daemon.page1Revision;
     catalog.refresh();
@@ -1910,8 +1939,6 @@ private slots:
             [&](const QList<QQmlError> &warnings) {
               for (const auto &warning : warnings) {
                 const auto text = warning.toString();
-                if (text.contains(QStringLiteral("qrc:/brand/")))
-                  continue;
                 problems.append(text);
               }
             });
@@ -3096,8 +3123,6 @@ private slots:
                        [&](const QList<QQmlError> &warnings) {
                          for (const auto &warning : warnings) {
                            const auto text = warning.toString();
-                           if (text.contains(QStringLiteral("qrc:/brand/")))
-                             continue;
                            problems.append(text);
                          }
                        });

@@ -423,4 +423,19 @@ TestCase {
             }
         }
     }
+
+    function test_confirm_during_session_swap_targets_the_focused_session() {
+        menu.sessions = [music("playing"), video("paused")];
+        menu.start();
+        keyClick(Qt.Key_Down);
+        focused("quickMenuOtherSession");
+        menu.sessions = [music("paused"), video("playing")];
+        realKeys.send(menu, Qt.Key_Return);
+        compare(playPauseSpy.count, 1);
+        compare(playPauseSpy.signalArguments[0][0], "video");
+        menu.sessions = [music("playing"), video("paused")];
+        realKeys.send(menu, Qt.Key_Return);
+        compare(playPauseSpy.count, 2);
+        compare(playPauseSpy.signalArguments[1][0], "video");
+    }
 }

@@ -52,7 +52,6 @@ FocusScope {
     property bool operationFailed: false
     property string sheetId: ""
     property int sheetIndex: -1
-    readonly property int audioIndex: sheetKind === "audio" ? sheetIndex : -1
     readonly property int seekStepSeconds: 10
     readonly property bool transportReady: playbackState === "ready"
     readonly property bool timelineFocused: osdFocus === "timeline" && sheetKind === ""

@@ -221,9 +221,8 @@ impl Supervisor {
                 if self.supervision.daemon.loaded(name).await {
                     self.supervision.daemon.reset_failed(name).await?;
                     self.supervision.daemon.unload(name).await?;
-                    self.supervision.daemon.wait_unloaded(name).await?;
                 }
-                Ok(())
+                self.supervision.daemon.wait_unloaded(name).await
             }
         }
     }
@@ -413,6 +412,9 @@ mod tests {
     #[zbus::interface(name = "org.freedesktop.systemd1.Manager")]
     impl TestManager {
         fn get_unit(&self, name: &str) -> zbus::fdo::Result<OwnedObjectPath> {
+            if name == "missing-manager.service" {
+                return Err(zbus::fdo::Error::UnknownObject("manager missing".into()));
+            }
             if self.stopped.load(std::sync::atomic::Ordering::SeqCst) && name == "query.service" {
                 return Err(zbus::fdo::Error::AccessDenied("fixture".into()));
             }
@@ -459,6 +461,10 @@ mod tests {
             .unwrap();
         let client = session_connection(&bus.1).await;
         let supervisor = Supervisor::new(&client, Arc::new(Supervision::bootstrap(&client).await));
+        assert_eq!(
+            supervisor.stop("missing-manager.service").await,
+            Err(ErrorCode::Unavailable)
+        );
         assert_eq!(
             supervisor.stop("query.service").await,
             Err(ErrorCode::Unavailable)

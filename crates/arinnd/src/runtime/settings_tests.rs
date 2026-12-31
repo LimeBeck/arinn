@@ -845,6 +845,10 @@ async fn invalid_restart_config_keeps_the_current_provider() {
     let path = core.paths.config.join("config.toml");
     let first = core.read_config().await.unwrap();
     assert!(provider_settings(&first, "library").is_empty());
+    std::fs::write(&path, "[providers.library]\nplugin_id = 'library'").unwrap();
+    let optional = core.read_config().await.unwrap();
+    assert!(optional.providers.contains_key("library"));
+    assert!(provider_settings(&optional, "library").is_empty());
     let owner = core.state.lock().await.providers["library"].owner.clone();
     for contents in [
         Some("[bad"),

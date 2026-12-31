@@ -385,7 +385,7 @@ TestCase {
         compare(audioPicks.count, 0)
         compare(player.osdFocus, "audio")
         keyClick(Qt.Key_Down)
-        compare(player.audioIndex, 1)
+        compare(player.sheetIndex, 1)
         compare(audioPicks.count, 0)
         compare(player.audioTrackId, "a1")
         keyClick(Qt.Key_Return)
@@ -648,8 +648,8 @@ TestCase {
         const list = child("sheetTracks")
         tryVerify(() => list.currentItem && list.currentItem.entry.id === "c")
         player[tracks] = [a, c]
-        wait(30)
-        compare(list.currentItem.entry.id, "c")
+        tryCompare(list, "currentIndex", 1)
+        tryVerify(() => list.currentItem && list.currentItem.entry.id === "c")
         player[tracks] = [c, a]
         compare(list.currentItem.entry.id, "c")
         keyClick(Qt.Key_Return)
@@ -672,5 +672,15 @@ TestCase {
         player.seekSupported = true
         keyClick(Qt.Key_Left)
         compare(seekTarget(seeks.count - 1), 55)
+    }
+
+    function test_pending_seek_is_scoped_to_registration() {
+        player.sessionId = "session:before"
+        keyClick(Qt.Key_Right)
+        keyClick(Qt.Key_Right)
+        compare(seeks.count, 1)
+        player.sessionId = "session:after"
+        wait(300)
+        compare(seeks.count, 1)
     }
 }

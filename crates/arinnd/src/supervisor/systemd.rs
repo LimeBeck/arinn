@@ -57,8 +57,7 @@ impl Backend {
             .await
             .map_err(|error| match error {
                 zbus::Error::MethodError(name, _, _)
-                    if name.as_str() == "org.freedesktop.systemd1.NoSuchUnit"
-                        || name.as_str() == "org.freedesktop.DBus.Error.UnknownObject" =>
+                    if name.as_str() == "org.freedesktop.systemd1.NoSuchUnit" =>
                 {
                     ErrorCode::NotFound
                 }

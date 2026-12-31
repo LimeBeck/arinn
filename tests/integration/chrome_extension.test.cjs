@@ -142,6 +142,44 @@ test("tab events are debounced into one snapshot", async () => {
     assert.equal(x.posted.filter(m => m.type === "snapshot").length, 1);
 });
 
+for (const failure of ["authorization", "windows", "post"]) {
+    test(`a transient ${failure} failure retries a snapshot without another event`, async () => {
+        const authorization = {
+            ready: async () => {}, owns: () => false, ownsTab: () => false,
+            redact: tab => ({ title: tab.title, url: tab.url }),
+        };
+        const x = load({ authorization });
+        await x.flush();
+        x.posted.length = 0;
+        const [target, key] = failure === "authorization" ? [authorization, "ready"]
+            : failure === "windows" ? [x.chrome.windows, "getAll"] : [x.ports[0], "postMessage"];
+        const original = target[key];
+        target[key] = () => { throw new Error("private fixture"); };
+        x.chrome.tabs.onUpdated.fire();
+        assert.deepEqual(await x.runTimers(), [150]);
+        assert.equal(x.posted.length, 0);
+        for (const delay of [1000, 2000, 4000, 8000, 16000, 30000])
+            assert.deepEqual(await x.runTimers(), [delay]);
+        target[key] = original;
+        assert.deepEqual(await x.runTimers(), [30000]);
+        assert.deepEqual(x.posted.map(m => m.type), ["snapshot"]);
+        assert.deepEqual(await x.runTimers(), []);
+    });
+}
+
+test("disconnect cancels the old port's snapshot retry", async () => {
+    const x = load();
+    await x.flush();
+    x.ports[0].postMessage = () => { throw new Error("fixture"); };
+    x.chrome.tabs.onUpdated.fire();
+    await x.runTimers();
+    x.ports[0].onDisconnect.fire();
+    assert.equal((await x.runTimers()).length, 1);
+    assert.equal(x.ports.length, 2);
+    assert.equal(x.posted.length, 2);
+    assert.deepEqual(await x.runTimers(), []);
+});
+
 function pendingSnapshots(x) {
     const replies = [];
     x.chrome.windows.getAll = () => new Promise(resolve => replies.push(resolve));

@@ -24,6 +24,7 @@ let port = null;
 let attempt = 0;
 let reconnectTimer = null;
 let snapshotTimer = null;
+let snapshotFailures = 0;
 let nextRead = 0;
 let publishedRead = 0;
 
@@ -37,6 +38,7 @@ function connect() {
         return;
     }
     const attached = port;
+    snapshotFailures = 0;
     port.onMessage.addListener(message => onCommand(message, attached));
     port.onDisconnect.addListener(() => {
         if (typeof ArinnAuthorization !== "undefined") ArinnAuthorization.disconnect(attached);
@@ -74,13 +76,27 @@ async function sendSnapshot() {
     snapshotTimer = null;
     const attached = port;
     if (!attached) return;
-    if (typeof ArinnAuthorization !== "undefined") await ArinnAuthorization.ready();
-    if (attached !== port) return;
     const read = ++nextRead;
+    try {
+        if (typeof ArinnAuthorization !== "undefined") await ArinnAuthorization.ready();
+        if (attached !== port || read <= publishedRead) return;
+        if (await collectSnapshot(attached, read)) return;
+    } catch (_) {
+        // A rejected authorization or window read may contain private data.
+    }
+    // Retry only the read. A pending event already schedules a fresh read,
+    // and a replaced port or a newer delivered snapshot supersedes this one.
+    if (attached !== port || read <= publishedRead || snapshotTimer !== null) return;
+    const delay = BACKOFF[Math.min(snapshotFailures, BACKOFF.length - 1)] * 1000;
+    snapshotFailures += 1;
+    snapshotTimer = setTimeout(sendSnapshot, delay);
+}
+
+async function collectSnapshot(attached, read) {
     const windows = await chrome.windows.getAll({ populate: true, windowTypes: ["normal", MANAGED] });
     // Slow reads can finish out of order. A newer pending read must not
     // starve updates while tab events keep arriving.
-    if (attached !== port || read <= publishedRead) return;
+    if (attached !== port || read <= publishedRead) return true;
     const state = { type: "snapshot", windows: [], tabs: [] };
     for (const window of windows) {
         if (window.incognito || (typeof ArinnAuthorization !== "undefined" && ArinnAuthorization.owns(window))) continue;
@@ -99,10 +115,11 @@ async function sendSnapshot() {
         }
     }
     // A successful exchange resets the reconnect backoff.
-    if (post(state)) {
-        publishedRead = read;
-        attempt = 0;
-    }
+    if (!post(state)) return false;
+    publishedRead = read;
+    snapshotFailures = 0;
+    attempt = 0;
+    return true;
 }
 
 function scheduleSnapshot() {

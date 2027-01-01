@@ -144,7 +144,6 @@ constexpr auto sessionPage =
     "(sta(sssssxxtasb(sss))s)";
 // StateChanged reloads the snapshot. This only reconciles a missed signal:
 // one pass is Status, Providers and every GetSessions page.
-constexpr int fallbackPollMs = 30000;
 // Controls time out at 5 s (ADR-0058). Wait one second past that so a
 // command that finishes on the deadline is still observed.
 constexpr int operationWaitMs = 6000;
@@ -242,7 +241,7 @@ Q_COREAPP_STARTUP_FUNCTION(registerMediaCatalog)
 } // namespace
 
 struct MediaCatalog::Catalog {
-  quint64 epoch = 0;
+  Read read;
   QString snapshot;
   QVariantList providers;
   QList<SessionRow> rows;
@@ -262,37 +261,44 @@ MediaCatalog::MediaCatalog(QObject *parent) : QObject(parent) {
               SLOT(windowChanged(QString)));
   bus.connect(service, path, service, "HomeRequested", this,
               SLOT(homeRequested(QString, QString, QString)));
-  bus.connect(service, path, service, "Changed", this, SLOT(refresh()));
-  bus.connect(service, path, service, "ProvidersChanged", this,
-              SLOT(refresh()));
-  bus.connect(service, path, service, "StateChanged", this, SLOT(refresh()));
   bus.connect(service, path, "org.arinn.MediaAssociation1", "Changed", this,
               SLOT(linksChanged(QString, qulonglong)));
-  auto watcher = new QDBusServiceWatcher(
-      service, bus, QDBusServiceWatcher::WatchForOwnerChange, this);
-  connect(watcher, &QDBusServiceWatcher::serviceOwnerChanged, this,
-          [this](const QString &, const QString &, const QString &next) {
-            ++m_epoch;
-            ++m_commandTicket;
-            m_connected = false;
-            abandonPresentation(QStringLiteral("daemon_changed"));
-            m_presentRow = {};
-            m_releaseRow = {};
-            m_daemonEpoch.clear();
-            m_daemonOwner.clear();
-            m_loaded = false;
-            m_snapshotError = false;
-            m_sessions.clear();
-            m_links.clear();
-            m_linksRevision = 0;
-            m_linksWanted = 0;
-            setOperation(QString());
-            publish();
-            refresh();
-          });
-  m_timer.setInterval(fallbackPollMs);
-  connect(&m_timer, &QTimer::timeout, this, &MediaCatalog::refresh);
-  m_timer.start();
+  m_state = new PublishedStateClient(
+      service, [this](Read read) { readOwner(read); }, this);
+  m_state->subscribe(path, service, "Changed");
+  m_state->subscribe(path, service, "ProvidersChanged");
+  m_state->subscribe(path, service, "StateChanged", [](const auto &signal) {
+    const auto args = signal.arguments();
+    return args.size() < 2 || args.at(1).toString() == QLatin1String("media");
+  });
+  connect(m_state, &PublishedStateClient::reset, this, [this] {
+    m_epoch = m_state->epoch();
+    ++m_commandTicket;
+    m_connected = false;
+    abandonPresentation(QStringLiteral("daemon_changed"));
+    m_presentRow = {};
+    m_releaseRow = {};
+    m_daemonEpoch.clear();
+    m_daemonOwner.clear();
+    m_sessions.clear();
+    m_links.clear();
+    m_linksRevision = 0;
+    m_linksWanted = 0;
+    setOperation(QString());
+    publish();
+  });
+  connect(m_state, &PublishedStateClient::completed, this, [this] {
+    // A whole-read failure retains the previous rows. A partial commit
+    // marked just the affected provider's rows in failProvider().
+    if (!m_committed && m_state->stale())
+      for (auto &row : m_sessions)
+        row.stale = true;
+    m_committed = false;
+    publish();
+  });
+  m_extensionRetry.setSingleShot(true);
+  m_extensionRetry.setInterval(3000);
+  connect(&m_extensionRetry, &QTimer::timeout, this, &MediaCatalog::loadExtensions);
   m_clock.setInterval(200);
   connect(&m_clock, &QTimer::timeout, this, [this] {
     if (!selected() || selected()->state != QLatin1String("playing")) {
@@ -308,11 +314,16 @@ MediaCatalog::MediaCatalog(QObject *parent) : QObject(parent) {
   refresh();
 }
 
+bool MediaCatalog::stale() const {
+  const auto *row = selected();
+  return row && row->stale;
+}
+
 QString MediaCatalog::sessionState() const {
-  if (!m_connected || m_snapshotError)
-    return QStringLiteral("unavailable");
-  if (!m_loaded)
+  if (m_state->state() == PublishedStateClient::State::Loading)
     return QStringLiteral("loading");
+  if (!m_connected || m_state->state() != PublishedStateClient::State::Ready)
+    return QStringLiteral("unavailable");
   if (!m_explicitId.isEmpty() && !findId(m_explicitId))
     return QStringLiteral("unavailable");
   if (!selected())
@@ -345,13 +356,19 @@ double MediaCatalog::positionUs() const {
 }
 QStringList MediaCatalog::sessionActions() const {
   const auto *row = selected();
-  return row ? row->actions : QStringList();
+  return row && !row->stale ? row->actions : QStringList();
 }
 QString MediaCatalog::selectedId() const {
   if (!m_explicitId.isEmpty())
     return findId(m_explicitId) ? m_explicitId : QString();
   const auto *row = selected();
   return row ? row->id : QString();
+}
+QString MediaCatalog::transportKey() const {
+  // A card can outlive its provider registration. Never carry a pending
+  // seek or track choice across that boundary.
+  const auto *row = selected();
+  return row ? row->id + QLatin1Char(':') + row->generation : QString();
 }
 QString MediaCatalog::sessionArtwork() const {
   const auto *row = selected();
@@ -514,7 +531,7 @@ void MediaCatalog::seek(double targetUs) {
   }
 }
 void MediaCatalog::selectAudio(const QString &trackId) {
-  if (!tracksAvailable()) {
+  if (m_tracksStale || !tracksAvailable()) {
     setOperation(QStringLiteral("Unsupported"));
     return;
   }
@@ -527,7 +544,7 @@ void MediaCatalog::selectAudio(const QString &trackId) {
   setOperation(QStringLiteral("InvalidArgument"));
 }
 void MediaCatalog::selectSubtitle(const QString &trackId) {
-  if (!tracksAvailable()) {
+  if (m_tracksStale || !tracksAvailable()) {
     setOperation(QStringLiteral("Unsupported"));
     return;
   }
@@ -554,7 +571,7 @@ void MediaCatalog::setOperation(const QString &state) {
 }
 void MediaCatalog::syncClock() {
   const auto *row = selected();
-  if (row && row->state == QLatin1String("playing")) {
+  if (row && !row->stale && row->state == QLatin1String("playing")) {
     if (!m_clock.isActive())
       m_clock.start();
   } else {
@@ -609,6 +626,12 @@ void MediaCatalog::publish(bool presentationOnly) {
         {QStringLiteral("previous"),
          row.wireActions.contains(QStringLiteral("previous"))},
         {QStringLiteral("next"), row.wireActions.contains(QStringLiteral("next"))}};
+    if (row.stale) {
+      entry.insert(QStringLiteral("stale"), true);
+      entry.insert(QStringLiteral("enabled"), false);
+      for (const auto *action : {"playPause", "previous", "next"})
+        entry.insert(QString::fromLatin1(action), false);
+    }
     // The provider's reported position, not the advancing clock: the entry
     // changes only with the snapshot, so Home's row is not rebuilt per tick.
     if (row.durationUs > 0) {
@@ -650,14 +673,9 @@ void MediaCatalog::publish(bool presentationOnly) {
   loadExtensions();
   requestDisplayedThumbnail();
 }
-void MediaCatalog::refresh() {
-  if (m_refreshing) {
-    m_dirty = true;
-    return;
-  }
-  m_refreshing = true;
-  m_dirty = false;
-  const auto epoch = m_epoch;
+void MediaCatalog::refresh() { m_state->refresh(); }
+
+void MediaCatalog::readOwner(Read read) {
   auto ownerCall = QDBusMessage::createMethodCall(
       "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
       "GetNameOwner");
@@ -665,53 +683,34 @@ void MediaCatalog::refresh() {
   auto ownerPending = new QDBusPendingCallWatcher(
       QDBusConnection::sessionBus().asyncCall(ownerCall, 3000), this);
   connect(ownerPending, &QDBusPendingCallWatcher::finished, this,
-          [this, epoch](auto *call) {
+          [this, read](auto *call) {
             const auto reply = call->reply();
             call->deleteLater();
-            if (epoch != m_epoch) {
-              m_refreshing = false;
-              refresh();
+            if (!m_state->current(read))
               return;
-            }
             if (reply.type() == QDBusMessage::ErrorMessage ||
                 reply.signature() != "s" || reply.arguments().isEmpty()) {
-              m_refreshing = false;
-              m_connected = false;
-              m_loaded = false;
-              m_sessions.clear();
-              publish();
-              if (m_dirty)
-                refresh();
+              m_state->failed(read, QStringLiteral("Unavailable"));
               return;
             }
-            refreshStatus(reply.arguments().first().toString(), epoch);
+            refreshStatus(reply.arguments().first().toString(), read);
           });
 }
-void MediaCatalog::refreshStatus(const QString &owner, quint64 epoch) {
+void MediaCatalog::refreshStatus(const QString &owner, Read read) {
   auto statusCall =
       QDBusMessage::createMethodCall(owner, path, service, "Status");
   auto pending = new QDBusPendingCallWatcher(
       QDBusConnection::sessionBus().asyncCall(statusCall, 3000), this);
   connect(pending, &QDBusPendingCallWatcher::finished, this,
-          [this, owner, epoch](auto *call) {
+          [this, owner, read](auto *call) {
             const auto reply = call->reply();
             call->deleteLater();
-            if (epoch != m_epoch) {
-              m_refreshing = false;
-              refresh();
+            if (!m_state->current(read))
               return;
-            }
             if (reply.type() == QDBusMessage::ErrorMessage ||
                 reply.arguments().isEmpty() ||
                 reply.signature() != "(sbstbsssbbss)") {
-              m_refreshing = false;
-              m_connected = false;
-              m_loaded = false;
-              m_snapshotError = false;
-              m_sessions.clear();
-              publish();
-              if (m_dirty)
-                refresh();
+              m_state->failed(read, QStringLiteral("Unavailable"));
               return;
             }
             const auto status =
@@ -721,9 +720,9 @@ void MediaCatalog::refreshStatus(const QString &owner, quint64 epoch) {
             status.endStructure();
             m_daemonOwner = owner;
             m_connected = true;
-            readLinks(owner, epoch);
+            readLinks(owner, read.epoch);
             auto catalog = std::make_shared<Catalog>();
-            catalog->epoch = epoch;
+            catalog->read = read;
             readProviders(catalog);
           });
 }
@@ -743,7 +742,7 @@ void MediaCatalog::readProviders(const std::shared_ptr<Catalog> &catalog,
       [this, catalog](auto *call) {
         const auto reply = call->reply();
         call->deleteLater();
-        if (catalog->epoch != m_epoch ||
+        if (!m_state->current(catalog->read) ||
             reply.type() == QDBusMessage::ErrorMessage ||
             reply.signature() != "(sa(sssssoasssststttt)s)") {
           finishCatalog(catalog, false);
@@ -796,7 +795,7 @@ void MediaCatalog::readProviders(const std::shared_ptr<Catalog> &catalog,
 }
 void MediaCatalog::readFeatures(const std::shared_ptr<Catalog> &catalog,
                                 int index) {
-  if (catalog->epoch != m_epoch) {
+  if (!m_state->current(catalog->read)) {
     finishCatalog(catalog, false);
     return;
   }
@@ -814,17 +813,29 @@ void MediaCatalog::readFeatures(const std::shared_ptr<Catalog> &catalog,
           [this, catalog, index](auto *call) {
             const auto reply = call->reply();
             call->deleteLater();
-            if (catalog->epoch != m_epoch) {
+            if (!m_state->current(catalog->read)) {
               finishCatalog(catalog, false);
               return;
             }
-            QStringList features;
+            auto map = catalog->providers.at(index).toMap();
             if (reply.type() != QDBusMessage::ErrorMessage &&
                 reply.signature() == QLatin1String("as") &&
-                !reply.arguments().isEmpty())
-              features = knownFeatures(reply.arguments().at(0).toStringList());
-            auto map = catalog->providers.at(index).toMap();
-            map.insert(QStringLiteral("features"), features);
+                !reply.arguments().isEmpty()) {
+              map.insert(QStringLiteral("features"),
+                         knownFeatures(reply.arguments().at(0).toStringList()));
+            } else if (reply.errorName() != QLatin1String("org.freedesktop.DBus.Error.UnknownMethod") &&
+                       reply.errorName() != QLatin1String("org.arinn.Error1.Unsupported")) {
+              // A legacy provider or a first read can use the base interface.
+              // A transient error must not revoke a known player's features.
+              const auto known = std::any_of(
+                  m_sessions.cbegin(), m_sessions.cend(), [&](const SessionRow &row) {
+                    return row.providerId == map.value(QStringLiteral("id")).toString() &&
+                           row.generation == map.value(QStringLiteral("generation")).toString() &&
+                           !row.features.isEmpty();
+                  });
+              if (known)
+                map.insert(QStringLiteral("featuresFailed"), true);
+            }
             catalog->providers[index] = map;
             readFeatures(catalog, index + 1);
           });
@@ -833,6 +844,14 @@ void MediaCatalog::failProvider(const std::shared_ptr<Catalog> &catalog,
                                 int index) {
   ++catalog->failed;
   catalog->rows.resize(catalog->providerStart);
+  const auto provider = catalog->providers.at(index).toMap();
+  for (auto row : std::as_const(m_sessions)) {
+    if (row.providerId == provider.value(QStringLiteral("id")).toString() &&
+        row.generation == provider.value(QStringLiteral("generation")).toString()) {
+      row.stale = true;
+      catalog->rows.append(row);
+    }
+  }
   catalog->tokens.clear();
   catalog->pageGeneration.clear();
   catalog->pageRevision = 0;
@@ -840,7 +859,7 @@ void MediaCatalog::failProvider(const std::shared_ptr<Catalog> &catalog,
 }
 void MediaCatalog::readSessions(const std::shared_ptr<Catalog> &catalog,
                                 int index, const QString &token) {
-  if (catalog->epoch != m_epoch) {
+  if (!m_state->current(catalog->read)) {
     finishCatalog(catalog, false);
     return;
   }
@@ -859,6 +878,10 @@ void MediaCatalog::readSessions(const std::shared_ptr<Catalog> &catalog,
     catalog->pageRevision = 0;
   }
   const auto provider = catalog->providers.at(index).toMap();
+  if (provider.value(QStringLiteral("featuresFailed")).toBool()) {
+    failProvider(catalog, index);
+    return;
+  }
   auto msg = QDBusMessage::createMethodCall(
       service, provider.value(QStringLiteral("path")).toString(),
       "org.arinn.Media1", "GetSessions");
@@ -870,7 +893,7 @@ void MediaCatalog::readSessions(const std::shared_ptr<Catalog> &catalog,
       [this, catalog, provider, index, token](auto *call) {
         const auto reply = call->reply();
         call->deleteLater();
-        if (catalog->epoch != m_epoch) {
+        if (!m_state->current(catalog->read)) {
           finishCatalog(catalog, false);
           return;
         }
@@ -967,20 +990,13 @@ void MediaCatalog::readSessions(const std::shared_ptr<Catalog> &catalog,
 }
 void MediaCatalog::finishCatalog(const std::shared_ptr<Catalog> &catalog,
                                  bool success) {
-  m_refreshing = false;
-  if (catalog->epoch != m_epoch) {
-    refresh();
+  if (!success || (catalog->failed > 0 && catalog->failed == catalog->providers.size()
+                   && catalog->rows.isEmpty() && m_sessions.isEmpty())) {
+    m_state->failed(catalog->read, QStringLiteral("Unavailable"));
     return;
   }
-  m_loaded = true;
-  const auto everyProviderFailed =
-      !catalog->providers.isEmpty() &&
-      catalog->failed >= catalog->providers.size();
-  if (!success || everyProviderFailed) {
-    m_snapshotError = true;
-    m_sessions.clear();
-  } else {
-    m_snapshotError = false;
+  m_state->snapshot(catalog->read, [this, catalog] {
+    m_committed = true;
     auto rows = catalog->rows;
     std::stable_sort(rows.begin(), rows.end(),
                      [](const SessionRow &a, const SessionRow &b) {
@@ -990,11 +1006,8 @@ void MediaCatalog::finishCatalog(const std::shared_ptr<Catalog> &catalog,
                          return rankA < rankB;
                        return a.anchorUs > b.anchorUs;
                      });
-    m_sessions = rows;
-  }
-  publish();
-  if (m_dirty)
-    QTimer::singleShot(0, this, &MediaCatalog::refresh);
+    m_sessions = std::move(rows);
+  }, catalog->failed ? QStringLiteral("Unavailable") : QString());
 }
 void MediaCatalog::command(const QString &action, double seekTarget,
                            bool seeking) {
@@ -1003,7 +1016,7 @@ void MediaCatalog::command(const QString &action, double seekTarget,
   const auto epoch = m_epoch;
   const auto *row = selected();
   const auto wire = wireAction(action);
-  if (!row || sessionState() != QLatin1String("ready")) {
+  if (!row || row->stale || sessionState() != QLatin1String("ready")) {
     setOperation(QStringLiteral("Unavailable"));
     return;
   }
@@ -1034,7 +1047,7 @@ void MediaCatalog::extensionCommand(const char *method, const QStringList &middl
   const auto ticket = m_commandTicket;
   const auto epoch = m_epoch;
   const auto *row = selected();
-  if (!row || sessionState() != QLatin1String("ready")) {
+  if (!row || row->stale || sessionState() != QLatin1String("ready")) {
     setOperation(QStringLiteral("Unavailable"));
     return;
   }
@@ -1152,14 +1165,18 @@ void MediaCatalog::loadExtensions() {
     clearExtensions();
     return;
   }
-  if (row->id != m_boundSessionId) {
+  if (row->id != m_boundSessionId || row->generation != m_boundGeneration) {
     clearExtensions();
     m_boundSessionId = row->id;
+    m_boundGeneration = row->generation;
   }
-  if (m_extensionLoading)
+  if (row->stale || m_extensionLoading)
     return;
   if (m_extensionsLoaded && row->revision == m_loadedRevision)
     return;
+  m_extensionRetry.stop();
+  if (!wantTracks) m_tracksStale = false;
+  if (!wantTimeline) m_timelineStale = false;
   m_extensionLoading = true;
   m_extensionsLoaded = false;
   m_loadingRevision = row->revision;
@@ -1186,7 +1203,9 @@ void MediaCatalog::finishExtensionLoad() {
   if (!m_tracksDone || !m_timelineDone)
     return;
   m_extensionLoading = false;
-  m_extensionsLoaded = true;
+  m_extensionsLoaded = !m_tracksStale && !m_timelineStale;
+  if (!m_extensionsLoaded)
+    m_extensionRetry.start();
   m_loadedRevision = m_loadingRevision;
   const auto *row = selected();
   if (!row || sessionState() != QLatin1String("ready")) {
@@ -1236,13 +1255,11 @@ void MediaCatalog::readTracks(quint64 epoch, const SessionRow &row) {
             }
             if (epoch != m_extensionEpoch)
               return;
+            m_tracksStale = !accepted;
             if (accepted)
               applyTracks(tracks);
-            else {
-              m_tracks.clear();
-              m_subtitleOffId.clear();
+            else
               emit tracksChanged();
-            }
             m_tracksDone = true;
             finishExtensionLoad();
           });
@@ -1296,11 +1313,13 @@ void MediaCatalog::readTimeline(quint64 epoch, const SessionRow &row) {
               return;
             QVariantList chapters;
             QList<RangeRow> ranges;
+            bool accepted = false;
             const auto *row = selected();
             if (row && row->id == sessionId &&
                 reply.type() != QDBusMessage::ErrorMessage &&
                 reply.signature() == QLatin1String("(a(sxs)a(xx))") &&
                 !reply.arguments().isEmpty()) {
+              accepted = true;
               const auto arg = qvariant_cast<QDBusArgument>(reply.arguments().at(0));
               arg.beginStructure();
               arg.beginArray();
@@ -1340,8 +1359,11 @@ void MediaCatalog::readTimeline(quint64 epoch, const SessionRow &row) {
             }
             if (epoch != m_extensionEpoch)
               return;
-            m_chapters = chapters;
-            m_ranges = ranges;
+            m_timelineStale = !accepted;
+            if (accepted) {
+              m_chapters = chapters;
+              m_ranges = ranges;
+            }
             emit timelineChanged();
             emit positionChanged();
             m_timelineDone = true;
@@ -1358,6 +1380,11 @@ void MediaCatalog::clearExtensions() {
   m_timelineDone = true;
   m_loadedRevision = 0;
   m_boundSessionId.clear();
+  m_boundGeneration.clear();
+  m_extensionRetry.stop();
+  m_timelineStale = false;
+  const bool wasStale = m_tracksStale;
+  m_tracksStale = false;
   m_thumbFromSeek = false;
   m_thumbnailInFlight = false;
   m_pendingThumb = -1;
@@ -1371,7 +1398,7 @@ void MediaCatalog::clearExtensions() {
   m_ranges.clear();
   m_thumbnail.clear();
   m_thumbnailPosition = -1;
-  if (tracks)
+  if (tracks || wasStale)
     emit tracksChanged();
   if (timeline) {
     emit timelineChanged();
@@ -1395,7 +1422,7 @@ void MediaCatalog::setThumbnailWanted(bool wanted) {
   }
 }
 void MediaCatalog::requestDisplayedThumbnail() {
-  if (m_thumbFromSeek || !m_thumbnailWanted || !timelineAvailable())
+  if (stale() || m_thumbFromSeek || !m_thumbnailWanted || !timelineAvailable())
     return;
   const auto *row = selected();
   if (!row)
@@ -1601,7 +1628,7 @@ void MediaCatalog::homeRequested(const QString &epoch, const QString &,
 }
 QVariantMap MediaCatalog::resumeTarget(const QString &id) const {
   const auto *row = findId(id);
-  if (!row || row->state != QLatin1String("stopped") || row->contentLocal.isEmpty())
+  if (!row || row->stale || row->state != QLatin1String("stopped") || row->contentLocal.isEmpty())
     return {};
   return {{QStringLiteral("provider"), row->contentProvider},
           {QStringLiteral("local"), row->contentLocal}};
@@ -1687,7 +1714,7 @@ void MediaCatalog::readLinks(const QString &owner, quint64 epoch) {
 }
 void MediaCatalog::sessionAction(const QString &id, const QString &requested) {
   const auto *row = findId(id);
-  if (!row || !m_connected)
+  if (!row || row->stale || !m_connected)
     return;
   const bool playing = row->state == QLatin1String("playing");
   const auto supports = [row](const QString &action) {
@@ -1731,7 +1758,7 @@ void MediaCatalog::requestHome() {
 }
 void MediaCatalog::present() {
   const auto *row = selected();
-  if (!row || !windowAvailable())
+  if (!row || row->stale || !windowAvailable())
     return;
   if (inputLayerActive() && m_presentRow.id == row->id &&
       m_presentRow.generation == row->generation)

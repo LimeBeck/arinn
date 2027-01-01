@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <QFile>
 #include "asset_images.h"
 #include "main_qml_test_support.h"
 #include "library_catalog.h"
@@ -606,6 +607,9 @@ class LibraryCatalogTest : public QObject {
   Q_OBJECT
 private slots:
   void initTestCase() {
+    const auto brand = QStringLiteral(":/brand/arinn-mark.svg");
+    QVERIFY(QFile::exists(brand));
+    QVERIFY(!QImage(brand).isNull());
     qDBusRegisterMetaType<FolderWire>();
     qDBusRegisterMetaType<FolderMemberWire>();
     qDBusRegisterMetaType<CollectionWire>();
@@ -1659,8 +1663,6 @@ private slots:
             [&](const QList<QQmlError> &warnings) {
               for (const auto &warning : warnings) {
                 const auto text = warning.toString();
-                if (text.contains(QStringLiteral("qrc:/brand/")))
-                  continue;
                 problems.append(text);
               }
             });
@@ -1923,8 +1925,6 @@ private slots:
             [&](const QList<QQmlError> &warnings) {
               for (const auto &warning : warnings) {
                 const auto text = warning.toString();
-                if (text.contains(QStringLiteral("qrc:/brand/")))
-                  continue;
                 problems.append(text);
               }
             });
@@ -2054,8 +2054,6 @@ private slots:
             [&](const QList<QQmlError> &warnings) {
               for (const auto &warning : warnings) {
                 const auto text = warning.toString();
-                if (text.contains(QStringLiteral("qrc:/brand/")))
-                  continue;
                 problems.append(text);
               }
             });
@@ -2082,7 +2080,13 @@ private slots:
                  QStringLiteral("ready"));
     QTRY_COMPARE(view->property("viewState").toString(),
                  QStringLiteral("populated"));
-    QCOMPARE(view->property("jobs").toList().size(), 2);
+    // The catalogue is live while Home is on screen. Defer the decorated
+    // list (including library poster lookups) until Downloads opens.
+    QVERIFY(view->property("jobs").toList().isEmpty());
+    QVERIFY(!findItem(view, QStringLiteral("job-") + downloadId(QStringLiteral("done"))));
+    home->setProperty("screen", QStringLiteral("downloads"));
+    QTRY_VERIFY(view->isVisible());
+    QTRY_COMPARE(view->property("jobs").toList().size(), 2);
     auto libraryCatalog = window->findChild<LibraryCatalog *>(QStringLiteral("libraryCatalog"));
     QVERIFY(libraryCatalog);
     const auto northPoster = libraryCatalog->posterFor(
@@ -2099,8 +2103,6 @@ private slots:
     QTRY_COMPARE(artworkOf(QStringLiteral("done")), northPoster);
     QCOMPARE(artworkOf(QStringLiteral("running")), QString());
 
-    home->setProperty("screen", QStringLiteral("downloads"));
-    QTRY_COMPARE(view->property("visible").toBool(), true);
     const auto doneId =
         downloadId( QStringLiteral("done"));
     const auto runningId =
@@ -2113,8 +2115,8 @@ private slots:
       QVERIFY(plain);
       QVERIFY(plain->property("source").toUrl().isEmpty());
     }
-    // Rows are looked up on every check: a catalog reload replaces the
-    // jobs array and the Repeater recreates its delegates.
+    // Leaving the view releases its delegates. Look up the visible row
+    // again after each trip to the library.
     const auto focused = [&](const QString &id) {
       auto row = findItem(view, QStringLiteral("job-") + id);
       return row && row->hasActiveFocus();
@@ -2185,14 +2187,15 @@ private slots:
     QVERIFY(QMetaObject::invokeMethod(libraryCatalog, "refresh"));
     QTest::qWait(300);
     QCOMPARE(library->property("detailOpen").toBool(), false);
+    QVERIFY(view->property("jobs").toList().isEmpty());
+    home->setProperty("screen", QStringLiteral("downloads"));
+    QTRY_VERIFY(focused(lateId));
     // Once the library lists it, the row follows with the poster.
     QTRY_COMPARE(artworkOf(QStringLiteral("late")),
                  libraryCatalog->posterFor(QStringLiteral("library-provider"),
                                            QStringLiteral("west")));
     QVERIFY(!artworkOf(QStringLiteral("late")).isEmpty());
     // With the item listed, Watch opens it directly.
-    home->setProperty("screen", QStringLiteral("downloads"));
-    QTRY_VERIFY(focused(lateId));
     QTest::keyClick(window, Qt::Key_Return);
     QTRY_COMPARE(home->property("screen").toString(), QStringLiteral("library"));
     QTRY_COMPARE(library->property("detailEntryId").toString(),

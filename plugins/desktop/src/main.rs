@@ -124,11 +124,22 @@ impl Handler {
                 Err(ErrorCode::Cancelled) => Ok(()),
                 Err(error) => Err(error),
                 // The window won the race with the cancellation.
-                Ok(()) => Err(ErrorCode::NotFound),
+                Ok(_) => Err(ErrorCode::NotFound),
             });
         }
         unit.release().await;
-        result
+        if let Some(target) = result? {
+            // Only a confirmed handoff may let the daemon dismiss Home.
+            // Use the same platform operation as a Running tile (ADR-0110).
+            let (client, _) = self.windows(registration).ok_or(ErrorCode::Unavailable)?;
+            let request = uuid::Uuid::new_v4().to_string();
+            let path = client
+                .activate(&target.generation, &target.token, &request)
+                .await
+                .map_err(code)?;
+            client.wait_operation(&path).await.map_err(code)?;
+        }
+        Ok(())
     }
 }
 impl ApplicationHandler for Handler {

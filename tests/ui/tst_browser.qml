@@ -514,4 +514,11 @@ TestCase {
         compare(child("chip-matched").iconSource, "packaged:mark");
         compare(child("letter-matched").visible, true);
     }
+
+    function test_literal_site_title() {
+        const title = "Learn <b> and <i> tags"
+        view.tabs = [{id:"t1", windowId:"w1", title:title, url:"loc-1", active:true}]
+        tryCompare(child("title-t1"), "text", title)
+        compare(child("title-t1").textFormat, Text.PlainText)
+    }
 }

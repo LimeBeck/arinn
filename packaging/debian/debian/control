@@ -48,6 +48,7 @@ Depends:
  qml6-module-qtquick-templates,
  qml6-module-qtquick-effects,
  libqt6svg6,
+ qt6-svg-plugins,
  libqt6multimedia6,
  libcurl4,
  libunwind8,

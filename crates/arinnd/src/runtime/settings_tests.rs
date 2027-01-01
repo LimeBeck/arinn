@@ -837,3 +837,40 @@ fn the_daemon_schema_is_valid_and_lists_the_search_engine_under_applications() {
     let engine = schema.iter().find(|s| s.id == "search_engine").unwrap();
     assert_eq!(engine.category, "applications");
 }
+
+#[tokio::test]
+async fn invalid_restart_config_keeps_the_current_provider() {
+    let fixture = Fixture::new().await;
+    let core = &fixture._core;
+    let path = core.paths.config.join("config.toml");
+    let first = core.read_config().await.unwrap();
+    assert!(provider_settings(&first, "library").is_empty());
+    std::fs::write(&path, "[providers.library]\nplugin_id = 'library'").unwrap();
+    let optional = core.read_config().await.unwrap();
+    assert!(optional.providers.contains_key("library"));
+    assert!(provider_settings(&optional, "library").is_empty());
+    let owner = core.state.lock().await.providers["library"].owner.clone();
+    for contents in [
+        Some("[bad"),
+        Some("schema_version = 999"),
+        Some("[providers.library]\nenabled = 42"),
+        None,
+    ] {
+        if let Some(contents) = contents {
+            std::fs::write(&path, contents).unwrap();
+        } else {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+        }
+        let error = Config::load(&core.paths.config).err().unwrap();
+        assert_eq!(
+            core.restart_provider("library", "library.service").await,
+            Err(error)
+        );
+        let state = core.state.lock().await;
+        let provider = &state.providers["library"];
+        assert_eq!(provider.owner, owner);
+        assert_eq!(provider.info.runtime_state, "ready");
+        assert!(provider.token.is_empty());
+    }
+}

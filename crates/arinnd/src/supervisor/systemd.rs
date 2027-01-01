@@ -57,8 +57,7 @@ impl Backend {
             .await
             .map_err(|error| match error {
                 zbus::Error::MethodError(name, _, _)
-                    if name.as_str() == "org.freedesktop.systemd1.NoSuchUnit"
-                        || name.as_str() == "org.freedesktop.DBus.Error.UnknownObject" =>
+                    if name.as_str() == "org.freedesktop.systemd1.NoSuchUnit" =>
                 {
                     ErrorCode::NotFound
                 }
@@ -208,7 +207,7 @@ impl Backend {
             Err(_) => return Err(ErrorCode::Timeout),
         };
         if replace {
-            self.discard(name).await?;
+            self.stop(name).await?;
         }
         self.spawn_transient(name, manifest, environment).await?;
         Ok(if replace {
@@ -258,12 +257,12 @@ impl Backend {
     }
 
     pub async fn stop(&self, name: &str) -> Result<(), ErrorCode> {
-        match self.unit(name).await {
-            Err(ErrorCode::NotFound) => return Ok(()),
-            Err(error) => return Err(error),
-            Ok(_) => (),
-        }
         let work = async {
+            match self.unit(name).await {
+                Err(ErrorCode::NotFound) => return Ok(false),
+                Err(error) => return Err(error),
+                Ok(_) => (),
+            }
             let _: OwnedObjectPath = self
                 .manager()
                 .await?
@@ -272,18 +271,22 @@ impl Backend {
                 .map_err(|_| ErrorCode::Unavailable)?;
             loop {
                 match self.state(name).await {
-                    Err(_) => return Ok(()),
-                    Ok(state) if state == "inactive" || state == "failed" => break,
-                    _ => tokio::time::sleep(Duration::from_millis(50)).await,
+                    Err(ErrorCode::NotFound) => return Ok(false),
+                    Err(error) => return Err(error),
+                    Ok(state) if state == "inactive" => return Ok(true),
+                    Ok(state) if state == "failed" => {
+                        self.reset_failed(name).await?;
+                        return Ok(true);
+                    }
+                    Ok(_) => tokio::time::sleep(Duration::from_millis(50)).await,
                 }
             }
-            Ok(())
         };
-        tokio::time::timeout(Duration::from_secs(6), work)
+        let pending = tokio::time::timeout(Duration::from_secs(6), work)
             .await
             .map_err(|_| ErrorCode::Timeout)??;
-        if self.state(name).await.as_deref() != Ok("failed") {
-            let _ = self.unloaded(name).await;
+        if pending {
+            self.unloaded(name).await?;
         }
         Ok(())
     }
@@ -301,17 +304,6 @@ impl Backend {
         tokio::time::timeout(Duration::from_secs(3), work)
             .await
             .map_err(|_| ErrorCode::Timeout)?
-    }
-
-    pub async fn discard(&self, name: &str) -> Result<(), ErrorCode> {
-        self.stop(name).await?;
-        match self.unit(name).await {
-            Err(ErrorCode::NotFound) => return Ok(()),
-            Err(error) => return Err(error),
-            Ok(_) => (),
-        }
-        self.reset_failed(name).await?;
-        self.unloaded(name).await
     }
 
     pub async fn reset_failed(&self, name: &str) -> Result<(), ErrorCode> {

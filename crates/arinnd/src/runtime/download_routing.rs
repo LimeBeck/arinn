@@ -416,14 +416,11 @@ impl Core {
         changed
     }
     async fn import_library(&self, pinned: &str) -> Result<(String, String, String), ErrorCode> {
-        let config = self.paths.config.clone();
-        let preferred = tokio::task::spawn_blocking(move || {
-            Config::load(&config)
-                .ok()
-                .and_then(|c| c.defaults.get("library").cloned())
-        })
-        .await
-        .map_err(|_| ErrorCode::Internal)?;
+        let preferred = if pinned.is_empty() {
+            self.read_config().await?.defaults.get("library").cloned()
+        } else {
+            None
+        };
         let state = self.state.lock().await;
         let usable = |p: &Provider| {
             p.capability() == "library"

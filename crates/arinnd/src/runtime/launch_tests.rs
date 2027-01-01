@@ -394,3 +394,17 @@ async fn the_daemons_browser_launch_counts_for_a_tile_cancel() {
         f.log()
     );
 }
+
+#[tokio::test]
+async fn invalid_config_does_not_dispatch_a_fallback_browser() {
+    let f = Fixture::new().await;
+    f.closed_browser().await;
+    std::fs::write(f.core.paths.config.join("config.toml"), "[").unwrap();
+    assert_eq!(
+        f.open_without_browser(Duration::from_secs(3))
+            .await
+            .unwrap(),
+        Err(ErrorCode::InvalidArgument)
+    );
+    assert!(f.log().is_empty());
+}

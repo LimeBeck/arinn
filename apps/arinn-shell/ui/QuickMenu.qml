@@ -50,6 +50,28 @@ FocusScope {
         }
         observedTick = tick;
         observed = next;
+        // Publish the new order before moving focus. Return may arrive in
+        // this same event loop turn, before a deferred focus repair.
+        rankedSessions = rankSessions();
+        followSession();
+    }
+    // Focus belongs to a session, even when play/pause swaps the two
+    // physical rows. Never move it from volume, power or another scope.
+    property string focusedSession: ""
+    function rememberSession(control, session) {
+        lastFocused = control;
+        focusedSession = session.id || "";
+    }
+    function followSession() {
+        if (!activeFocus || !focusedSession || !lastFocused) return;
+        if (lastFocused === otherRow && nowPlaying && nowPlaying.id === focusedSession)
+            focusRow(mediaCard);
+        else if (within(lastFocused, mediaCard) && otherSession && otherSession.id === focusedSession)
+            focusRow(otherRow);
+        else if (lastFocused === otherRow)
+            focusedSession = otherSession ? otherSession.id : "";
+        else if (within(lastFocused, mediaCard))
+            focusedSession = nowPlaying ? nowPlaying.id : "";
     }
     onSessionsChanged: observe()
     // A lost daemon forgets what was observed; the sessions it reports again
@@ -57,6 +79,7 @@ FocusScope {
     onConnectedChanged: {
         if (!connected) {
             observed = ({});
+            rankedSessions = [];
             primingTimer.stop();
         } else {
             primingTimer.restart();
@@ -70,7 +93,8 @@ FocusScope {
     // One precedence order (brief *Two sessions at once*): playing above
     // paused; then the change observed last; with none observed, the native
     // music session; otherwise the order given. No product is preferred.
-    readonly property var rankedSessions: {
+    property var rankedSessions: []
+    function rankSessions() {
         if (!connected) return [];
         const list = (sessions || []).filter(session => session && session.id
             && (session.state === "playing" || session.state === "paused"));
@@ -258,14 +282,15 @@ FocusScope {
         focusScale: 1.06; focusLift: 0; liftFromBottom: false
         pointerMode: root.pointerMode
         Accessible.name: text
-        onActiveFocusChanged: if (activeFocus) root.lastFocused = button
+        onActiveFocusChanged: if (activeFocus) root.rememberSession(button, mediaCard.session)
         onEnabledChanged: Qt.callLater(() => root.settle(button))
     }
     component SheetRow: Surface {
         id: row
         property string glyph: ""
         property string description: ""
-        width: 624; height: 96
+        property string hint: ""
+        width: 624; height: activeFocus && hint ? 136 : 96
         // Rows are containers (ADR-0136): no plate at rest, an 8 % plate
         // and the rim in focus (#756 C21, C30).
         shapeRole: "container"
@@ -310,6 +335,15 @@ FocusScope {
                     role: "meta"
                     color: Theme.textSecondary
                     elide: Text.ElideRight; maximumLineCount: 1; wrapMode: Text.NoWrap
+                }
+                UiText {
+                    objectName: row.objectName + "Hint"
+                    width: parent.width
+                    visible: row.activeFocus && text.length > 0
+                    text: row.hint
+                    role: "caption"
+                    maximumLineCount: 1
+                    wrapMode: Text.NoWrap
                 }
             }
         }
@@ -442,6 +476,7 @@ FocusScope {
                         }
                         UiText {
                             objectName: "quickMenuCardEyebrow"
+                            textFormat: Text.PlainText
                             width: 624 - 28 - 128 - 24 - 28 - 12 - 18
                             text: mediaCard.session.playPause === false
                                   ? (mediaCard.cardPlaying ? qsTr("Cannot be paused from Arinn") : qsTr("Cannot be resumed from Arinn"))
@@ -452,6 +487,7 @@ FocusScope {
                     }
                     UiText {
                         objectName: "quickMenuCardTitle"
+                        textFormat: Text.PlainText
                         width: parent.width
                         // A title of spaces is none (Codex review of #841).
                         text: String(mediaCard.session.title || "").trim() || qsTr("Untitled")
@@ -461,6 +497,7 @@ FocusScope {
                     }
                     UiText {
                         objectName: "quickMenuCardSubtitle"
+                        textFormat: Text.PlainText
                         width: parent.width
                         visible: text.length > 0
                         text: mediaCard.session.subtitle || ""
@@ -518,7 +555,7 @@ FocusScope {
                         text: qsTr("Open player")
                         pointerMode: root.pointerMode
                         enabled: mediaCard.visible && mediaCard.session.open === true
-                        onActiveFocusChanged: if (activeFocus) root.lastFocused = cardOpen
+                        onActiveFocusChanged: if (activeFocus) root.rememberSession(cardOpen, mediaCard.session)
                         onEnabledChanged: Qt.callLater(() => root.settle(cardOpen))
                         onActivated: root.openPlayerRequested(mediaCard.session.id)
                     }
@@ -539,7 +576,7 @@ FocusScope {
                 focusScale: 1; focusLift: 0; liftFromBottom: false
                 pointerMode: root.pointerMode
                 text: String(session.title || "").trim() || qsTr("Untitled")
-                onActiveFocusChanged: if (activeFocus) root.lastFocused = otherRow
+                onActiveFocusChanged: if (activeFocus) root.rememberSession(otherRow, session)
                 onEnabledChanged: Qt.callLater(() => root.settle(otherRow))
                 onActivated: root.playPauseRequested(session.id)
                 contentItem: Item {
@@ -556,6 +593,7 @@ FocusScope {
                         spacing: 2
                         UiText {
                             objectName: "quickMenuOtherTitle"
+                            textFormat: Text.PlainText
                             width: parent.width
                             text: otherRow.text
                             role: "control"; font.pixelSize: 28
@@ -594,9 +632,9 @@ FocusScope {
                 glyph: root.muted ? "muted" : "sound"
                 text: qsTr("Sound")
                 description: !root.connected ? qsTr("Not available")
-                    : root.volumeControl ? (root.muted ? qsTr("%1 · Left/Right: volume, OK: sound on")
-                                                       : qsTr("%1 · Left/Right: volume, OK: mute")).arg(root.audioText)
+                    : root.volumeControl ? root.audioText
                     : qsTr("%1 · volume control is not available").arg(root.audioText)
+                hint: root.muted ? qsTr("Left/Right · OK to unmute") : qsTr("Left/Right · OK to mute")
                 enabled: root.connected && root.volumeControl
                 onActivated: root.muteToggleRequested()
                 Keys.onLeftPressed: root.volumeStepRequested(-1)

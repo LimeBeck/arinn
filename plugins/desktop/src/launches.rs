@@ -111,6 +111,34 @@ impl Baseline {
     }
 }
 
+/// A running instance accepted the launch but its window still needs focus.
+/// Keep the token bound to the generation in which it was observed.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Activation {
+    pub generation: String,
+    pub token: String,
+}
+
+fn handoff(snapshot: &WindowSnapshot, id: &str) -> Result<Option<Activation>, ErrorCode> {
+    let mut matches = snapshot
+        .windows
+        .iter()
+        .filter(|window| window.desktop_id == id);
+    if matches.clone().any(|window| window.active) {
+        return Ok(None);
+    }
+    // The desktop ID identifies an application, not a particular document.
+    // Never guess between two inactive windows.
+    let window = matches.next().ok_or(ErrorCode::Unavailable)?;
+    if !window.can_activate || matches.next().is_some() {
+        return Err(ErrorCode::Unavailable);
+    }
+    Ok(Some(Activation {
+        generation: snapshot.generation.clone(),
+        token: window.token.clone(),
+    }))
+}
+
 /// Wait for the launched application's window. `cached` returns the latest
 /// inventory the provider holds; `fresh` reads it again, used once the unit
 /// has ended so that a window reported just before is not missed. `None`
@@ -128,7 +156,7 @@ pub async fn wait<S, C, F, Fut>(
     scope: &S,
     cancel: &mut watch::Receiver<bool>,
     grace: Duration,
-) -> Result<(), ErrorCode>
+) -> Result<Option<Activation>, ErrorCode>
 where
     S: Scope,
     C: Fn() -> Option<WindowSnapshot>,
@@ -149,13 +177,13 @@ where
                     .get_or_insert_with(|| Baseline::after_gap(&snapshot, id))
                     .produced(id, entries, &snapshot)
                 {
-                    return Ok(());
+                    return Ok(None);
                 }
             }
             None => {
                 let since = *missing_since.get_or_insert_with(tokio::time::Instant::now);
                 if since.elapsed() >= grace {
-                    return Ok(());
+                    return Ok(None);
                 }
             }
         }
@@ -165,7 +193,7 @@ where
                 // inventory has been missing for the grace, as above.
                 let since = *missing_since.get_or_insert_with(tokio::time::Instant::now);
                 if since.elapsed() >= grace {
-                    return Ok(());
+                    return Ok(None);
                 }
                 tokio::select! {
                     _ = tokio::time::sleep(POLL) => {}
@@ -176,13 +204,10 @@ where
             // Handed to a running instance: its existing window is the
             // Activity (spec §7.2).
             let mut baseline = baseline.unwrap_or_else(|| Baseline::after_gap(&snapshot, id));
-            return if baseline.produced(id, entries, &snapshot)
-                || snapshot.windows.iter().any(|w| w.desktop_id == id)
-            {
-                Ok(())
-            } else {
-                Err(ErrorCode::Unavailable)
-            };
+            if baseline.produced(id, entries, &snapshot) {
+                return Ok(None);
+            }
+            return handoff(&snapshot, id);
         }
         tokio::select! {
             _ = tokio::time::sleep(POLL) => {}
@@ -373,7 +398,7 @@ mod tests {
         before: Vec<Window>,
         later: Vec<Window>,
         running: bool,
-    ) -> (Result<(), ErrorCode>, u64) {
+    ) -> (Result<Option<Activation>, ErrorCode>, u64) {
         let scope = Fixture::default();
         scope.running.store(running, Ordering::SeqCst);
         let (_cancel, mut cancel_rx) = watch::channel(false);
@@ -403,7 +428,7 @@ mod tests {
         for desktop_id in ["game.desktop", "", "steam_app_1"] {
             assert_eq!(
                 run(vec![], vec![window("w", desktop_id)], true).await,
-                (Ok(()), 0),
+                (Ok(None), 0),
                 "{desktop_id}"
             );
         }
@@ -442,7 +467,37 @@ mod tests {
                 false
             )
             .await,
-            (Ok(()), 0)
+            (
+                Ok(Some(Activation {
+                    generation: "g".into(),
+                    token: "old".into()
+                })),
+                0
+            )
+        );
+    }
+
+    #[test]
+    fn handoff_requires_one_exact_activatable_target_or_an_active_match() {
+        let mut first = window("old", "game.desktop");
+        first.can_activate = false;
+        let second = window("other", "game.desktop");
+        assert_eq!(
+            handoff(&snapshot(vec![first.clone()]), "game.desktop"),
+            Err(ErrorCode::Unavailable)
+        );
+        first.can_activate = true;
+        assert_eq!(
+            handoff(
+                &snapshot(vec![first.clone(), second.clone()]),
+                "game.desktop"
+            ),
+            Err(ErrorCode::Unavailable)
+        );
+        first.active = true;
+        assert_eq!(
+            handoff(&snapshot(vec![first, second]), "game.desktop"),
+            Ok(None)
         );
     }
 
@@ -521,7 +576,7 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(result, Ok(Ok(())));
+        assert_eq!(result, Ok(Ok(None)));
     }
 
     /// The unit already ended and there is no inventory to decide with: the
@@ -544,7 +599,7 @@ mod tests {
             grace,
         )
         .await;
-        assert_eq!(result, Ok(()));
+        assert_eq!(result, Ok(None));
         assert!(started.elapsed() >= grace, "{:?}", started.elapsed());
         // An inventory with no window of the application arrives in time:
         // the ended unit fails the launch.
@@ -587,7 +642,7 @@ mod tests {
             grace,
         )
         .await;
-        assert_eq!(result, Ok(()));
+        assert_eq!(result, Ok(None));
         assert!(started.elapsed() >= grace);
         // The inventory returns within the grace: still starting.
         let reads = AtomicU64::new(0);

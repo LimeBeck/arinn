@@ -131,6 +131,7 @@ FocusScope {
             }
             Ui.UiText {
                 objectName: "titleCardTitle"
+                textFormat: Text.PlainText
                 x: 16; width: parent.width - 32
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 14
@@ -190,7 +191,8 @@ FocusScope {
 
     property var knownImports: ({})
     property bool importsReady: false
-    property bool refocusPending: false
+    ListModel { id: rowKeys }
+    property var byId: ({})
 
     function allows(job, name) {
         const actions = job && job.availableActions ? job.availableActions : [];
@@ -245,40 +247,39 @@ FocusScope {
         else if (action === "watch") watchRequested(job.id);
     }
     function resolvedIndex() {
-        if (!jobCount) return -1;
-        if (selectedId.length) {
-            const found = jobs.findIndex(entry => entry && entry.id === selectedId);
-            if (found >= 0) return found;
-            return Math.max(0, Math.min(selectedIndex, jobCount) - 1);
+        return Ui.Focus.indexAfterChange(jobs, selectedId, selectedIndex);
+    }
+    function syncRows() {
+        if (!visible || viewState !== "populated" || !jobs || !jobs.length) {
+            rowKeys.clear();
+            byId = {};
+            return;
         }
-        return 0;
+        // A progress update changes the data, not the delegates or focus.
+        // Reconcile structural edits only when an ID actually moved.
+        const next = Object.create(null);
+        for (const job of jobs) next[job.id] = job;
+        for (let i = rowKeys.count - 1; i >= 0; --i)
+            if (!next[rowKeys.get(i).jobKey]) rowKeys.remove(i);
+        byId = next;
+        for (let i = 0; i < jobs.length; ++i) {
+            const key = String(jobs[i].id);
+            let at = i;
+            while (at < rowKeys.count && rowKeys.get(at).jobKey !== key) ++at;
+            if (at === rowKeys.count) rowKeys.insert(i, {jobKey: key});
+            else if (at !== i) rowKeys.move(at, i, 1);
+        }
     }
     function focusJob(index) {
-        if (!queueVisible) return false;
-        const clamped = Math.max(0, Math.min(index, jobCount - 1));
+        if (!visible || !ownsFocus || !queueVisible || !rowKeys.count) return false;
+        const clamped = Math.max(0, Math.min(index, rowKeys.count - 1));
         selectedIndex = clamped;
-        selectedId = jobs[clamped] && jobs[clamped].id ? jobs[clamped].id : "";
-        const item = queue.itemAt(clamped);
-        if (!item) {
-            if (!refocusPending) {
-                refocusPending = true;
-                // An overlay may have taken focus before the retry runs.
-                Qt.callLater(() => { refocusPending = false; if (ownsFocus) focusJob(clamped); });
-            }
-            return false;
-        }
-        Ui.Focus.take(item);
-        const top = item.y;
-        const bottom = top + item.height;
-        let next = scroller.contentY;
-        if (top < next) next = top;
-        else if (bottom > next + scroller.height) next = bottom - scroller.height;
-        next = Math.max(0, next);
-        if (next !== scroller.contentY) {
-            scroller.contentY = next;
-            hoverDelay.restart();
-        }
-        return true;
+        selectedId = rowKeys.get(clamped).jobKey;
+        const before = scroller.contentY;
+        scroller.currentIndex = clamped;
+        scroller.positionViewAtIndex(clamped, ListView.Contain);
+        if (scroller.contentY !== before) hoverDelay.restart();
+        return Ui.Focus.take(scroller.currentItem);
     }
     function moveFocus(key, wrap) {
         if (hoverPoint.hovered)
@@ -304,8 +305,7 @@ FocusScope {
         const previous = knownImports;
         const next = {};
         let notice = "";
-        for (let i = 0; i < jobCount; ++i) {
-            const job = jobs[i];
+        for (const job of (jobs || [])) {
             if (!job || !job.id) continue;
             const imported = job.importState === "imported";
             next[job.id] = imported;
@@ -337,6 +337,7 @@ FocusScope {
         showToast(next);
     }
     onVisibleChanged: {
+        updateQueue();
         if (visible) {
             if (!toastMessage.length) nextToast();
         } else if (toastMessage.length) {
@@ -370,7 +371,7 @@ FocusScope {
     }
 
     function restoreOwned() {
-        if (ownsFocus) restore();
+        if (visible && ownsFocus) restore();
     }
     // A method, not an inline function: Qt drops the deferred call when this
     // view is destroyed. An inline function still runs and then reads
@@ -378,9 +379,17 @@ FocusScope {
     function restoreIfScopeFocused() {
         if (activeFocus && Window.activeFocusItem === root) restore();
     }
-    Component.onCompleted: Qt.callLater(() => { syncImports(); restoreOwned(); })
-    onViewStateChanged: Qt.callLater(restoreOwned)
-    onJobsChanged: Qt.callLater(() => { syncImports(); restoreOwned(); })
+    function updateQueue() {
+        syncRows();
+        scroller.forceLayout();
+        Qt.callLater(restoreOwned);
+    }
+    Component.onCompleted: { syncImports(); updateQueue(); }
+    onViewStateChanged: updateQueue()
+    onJobsChanged: {
+        if (autoToast) syncImports();
+        updateQueue();
+    }
     // Rows recreated while an overlay was open are not the scope's focused
     // child any more; focus the selected row once the view owns focus again.
     onOwnsFocusChanged: if (ownsFocus) Qt.callLater(restoreOwned)
@@ -440,7 +449,7 @@ FocusScope {
                 text: root.summaryLine
                 visible: root.viewState === "populated" && text.length > 0
             }
-            Flickable {
+            ListView {
                 id: scroller
                 objectName: "downloadsQueue"
                 // The summary is shown only with a queue. A hidden summary
@@ -454,157 +463,160 @@ FocusScope {
                 visible: root.queueVisible
                 clip: true
                 contentWidth: width
-                contentHeight: queueColumn.height
+                spacing: 16
+                cacheBuffer: 0
+                displayMarginEnd: 360
+                displayMarginBeginning: 700
+                keyNavigationEnabled: false
+                highlightFollowsCurrentItem: false
+                model: rowKeys
                 boundsBehavior: Flickable.StopAtBounds
                 flickableDirection: Flickable.VerticalFlick
                 onMovementStarted: hoverDelay.restart()
-                Column {
-                    id: queueColumn
+                delegate: FocusScope {
+                    id: row
+                    required property string jobKey
+                    readonly property var modelData: root.byId[jobKey] || ({})
+                    required property int index
+                    objectName: "job-" + (modelData.id || index)
                     width: scroller.width
-                    spacing: 16
-                    Repeater {
-                        id: queue
-                        model: root.jobs
-                        delegate: FocusScope {
-                            id: row
-                            required property var modelData
-                            required property int index
-                            objectName: "job-" + (modelData.id || index)
-                            width: queueColumn.width
-                            height: 156
-                            readonly property string actionName: root.primaryAction(modelData)
-                            readonly property bool pointerHovered: rowHover.hovered
-                            function hoverFocus() {
-                                if (!(rowHover.hovered && root.pointerMode && root.hoverFocusEnabled)) return;
-                                root.selectedIndex = index;
-                                root.selectedId = modelData.id || "";
-                                Ui.Focus.take(row, Qt.MouseFocusReason);
-                            }
-                            // As in Surface: the view's handler and this one
-                            // receive the same move in either order, so pointer
-                            // mode may turn on after this row's hover was
-                            // checked (#396). Check again when it does.
-                            Connections {
-                                target: root
-                                function onPointerModeChanged() {
-                                    if (root.pointerMode) Qt.callLater(row.hoverFocus);
-                                }
-                            }
-                            Keys.onPressed: event => {
-                                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                                    if (!event.isAutoRepeat) root.activateJob(row.modelData);
-                                    event.accepted = true;
-                                } else root.acceptKey(event);
-                            }
-                            HoverHandler {
-                                id: rowHover
-                                onHoveredChanged: if (hovered) Qt.callLater(row.hoverFocus)
-                                onPointChanged: Qt.callLater(row.hoverFocus)
-                            }
-                            Accessible.role: Accessible.ListItem
-                            Accessible.name: (modelData.title || "") + ". " + root.statusLine(modelData)
-                            Rectangle {
-                                anchors.fill: parent
-                                radius: Ui.Theme.containerRadius
-                                color: row.activeFocus ? Ui.Theme.plateContainer : "transparent"
-                            }
-                            Ui.FocusRing {
-                                anchors.fill: parent
-                                shown: row.activeFocus
-                                radius: Ui.Theme.containerRadius
-                            }
-                            QueueArtwork {
-                                objectName: "artwork-" + row.modelData.id
-                                x: 18; y: 18; width: 214; height: 120
-                                source: row.modelData.artwork || ""
-                                title: row.modelData.title || ""
-                            }
-                            Column {
-                                x: 252
-                                width: parent.width - 252 - 280
+                    height: 156
+                    readonly property string actionName: root.primaryAction(modelData)
+                    readonly property bool pointerHovered: rowHover.hovered
+                    function hoverFocus() {
+                        if (!root || !root.ownsFocus || index < 0 || !rowHover.hovered ||
+                                !root.pointerMode || !root.hoverFocusEnabled) return;
+                        scroller.currentIndex = index;
+                        root.selectedIndex = index;
+                        root.selectedId = modelData.id || "";
+                        Ui.Focus.take(row, Qt.MouseFocusReason);
+                    }
+                    // As in Surface: the view's handler and this one
+                    // receive the same move in either order, so pointer
+                    // mode may turn on after this row's hover was
+                    // checked (#396). Check again when it does.
+                    Connections {
+                        target: root
+                        function onPointerModeChanged() {
+                            if (root.pointerMode) Qt.callLater(row.hoverFocus);
+                        }
+                    }
+                    Keys.onPressed: event => {
+                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                            if (!event.isAutoRepeat) root.activateJob(row.modelData);
+                            event.accepted = true;
+                        } else root.acceptKey(event);
+                    }
+                    HoverHandler {
+                        id: rowHover
+                        onHoveredChanged: if (hovered) Qt.callLater(row.hoverFocus)
+                        onPointChanged: Qt.callLater(row.hoverFocus)
+                    }
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: (modelData.title || "") + ". " + root.statusLine(modelData)
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: Ui.Theme.containerRadius
+                        color: row.activeFocus ? Ui.Theme.plateContainer : "transparent"
+                    }
+                    Ui.FocusRing {
+                        anchors.fill: parent
+                        shown: row.activeFocus
+                        radius: Ui.Theme.containerRadius
+                    }
+                    QueueArtwork {
+                        objectName: "artwork-" + row.modelData.id
+                        x: 18; y: 18; width: 214; height: 120
+                        source: row.modelData.artwork || ""
+                        title: row.modelData.title || ""
+                    }
+                    Column {
+                        x: 252
+                        width: parent.width - 252 - 280
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 6
+                        Ui.UiText {
+                            objectName: "title-" + row.modelData.id
+                            textFormat: Text.PlainText
+                            width: parent.width
+                            role: "section"
+                            text: row.modelData.title || ""
+                            maximumLineCount: 1
+                            elide: Text.ElideRight
+                        }
+                        Ui.UiText {
+                            objectName: "subtitle-" + row.modelData.id
+                            textFormat: Text.PlainText
+                            width: parent.width
+                            role: "meta"
+                            color: Ui.Theme.textSecondary
+                            text: row.modelData.subtitle || ""
+                            visible: text.length > 0
+                            maximumLineCount: 1
+                            elide: Text.ElideRight
+                        }
+                        Row {
+                            width: parent.width
+                            spacing: 10
+                            Ui.LineIcon {
+                                objectName: "statusIcon-" + row.modelData.id
+                                name: root.statusIcon(row.modelData)
+                                visible: name.length > 0
+                                width: 30; height: 30
                                 anchors.verticalCenter: parent.verticalCenter
-                                spacing: 6
-                                Ui.UiText {
-                                    objectName: "title-" + row.modelData.id
-                                    width: parent.width
-                                    role: "section"
-                                    text: row.modelData.title || ""
-                                    maximumLineCount: 1
-                                    elide: Text.ElideRight
-                                }
-                                Ui.UiText {
-                                    objectName: "subtitle-" + row.modelData.id
-                                    width: parent.width
-                                    role: "meta"
-                                    color: Ui.Theme.textSecondary
-                                    text: row.modelData.subtitle || ""
-                                    visible: text.length > 0
-                                    maximumLineCount: 1
-                                    elide: Text.ElideRight
-                                }
-                                Row {
-                                    width: parent.width
-                                    spacing: 10
-                                    Ui.LineIcon {
-                                        objectName: "statusIcon-" + row.modelData.id
-                                        name: root.statusIcon(row.modelData)
-                                        visible: name.length > 0
-                                        width: 30; height: 30
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        color: root.statusColor(row.modelData)
-                                    }
-                                    Ui.UiText {
-                                        objectName: "status-" + row.modelData.id
-                                        width: parent.width - 40
-                                        role: "meta"
-                                        color: root.statusColor(row.modelData)
-                                        text: root.statusLine(row.modelData)
-                                        maximumLineCount: 1
-                                        elide: Text.ElideRight
-                                    }
-                                }
-                                Ui.ProgressTrack {
-                                    objectName: "progress-" + row.modelData.id
-                                    width: Math.min(420, parent.width)
-                                    visible: root.showsProgress(row.modelData)
-                                    value: {
-                                        const amount = root.progressValue(row.modelData);
-                                        return isFinite(amount) ? amount : 0;
-                                    }
-                                }
+                                color: root.statusColor(row.modelData)
                             }
-                            // The row holds focus and OK; the pill shows what OK
-                            // does. Watch is the white primary pill (handoff 12);
-                            // the others keep the action plate.
-                            Ui.ActionButton {
-                                id: actionButton
-                                objectName: "action-" + row.modelData.id
-                                readonly property bool watch: row.actionName === "watch"
-                                primary: watch
-                                restingColor: watch ? Ui.Theme.textPrimary : Ui.Theme.plateAction
-                                contentItem: Ui.UiText {
-                                    objectName: "actionLabel-" + row.modelData.id
-                                    text: actionButton.busy ? qsTr("Loading…") : actionButton.text
-                                    role: "control"
-                                    color: actionButton.watch ? Ui.Theme.ink : Ui.Theme.textPrimary
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                    wrapMode: Text.NoWrap
-                                }
-                                anchors.right: parent.right
-                                anchors.rightMargin: 28
-                                anchors.verticalCenter: parent.verticalCenter
-                                focusPolicy: Qt.NoFocus
-                                activeFocusOnTab: false
-                                hoverFocusEnabled: false
-                                text: root.actionLabel(row.actionName)
-                                visible: row.actionName.length > 0 && row.activeFocus
-                                enabled: row.modelData.enabled !== false
-                                busy: !!row.modelData.busy
-                                pointerMode: root.pointerMode
-                                onActivated: root.activateJob(row.modelData)
+                            Ui.UiText {
+                                objectName: "status-" + row.modelData.id
+                                textFormat: Text.PlainText
+                                width: parent.width - 40
+                                role: "meta"
+                                color: root.statusColor(row.modelData)
+                                text: root.statusLine(row.modelData)
+                                maximumLineCount: 1
+                                elide: Text.ElideRight
                             }
                         }
+                        Ui.ProgressTrack {
+                            objectName: "progress-" + row.modelData.id
+                            width: Math.min(420, parent.width)
+                            visible: root.showsProgress(row.modelData)
+                            value: {
+                                const amount = root.progressValue(row.modelData);
+                                return isFinite(amount) ? amount : 0;
+                            }
+                        }
+                    }
+                    // The row holds focus and OK; the pill shows what OK
+                    // does. Watch is the white primary pill (handoff 12);
+                    // the others keep the action plate.
+                    Ui.ActionButton {
+                        id: actionButton
+                        objectName: "action-" + row.modelData.id
+                        readonly property bool watch: row.actionName === "watch"
+                        primary: watch
+                        restingColor: watch ? Ui.Theme.textPrimary : Ui.Theme.plateAction
+                        contentItem: Ui.UiText {
+                            objectName: "actionLabel-" + row.modelData.id
+                            text: actionButton.busy ? qsTr("Loading…") : actionButton.text
+                            role: "control"
+                            color: actionButton.watch ? Ui.Theme.ink : Ui.Theme.textPrimary
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            wrapMode: Text.NoWrap
+                        }
+                        anchors.right: parent.right
+                        anchors.rightMargin: 28
+                        anchors.verticalCenter: parent.verticalCenter
+                        focusPolicy: Qt.NoFocus
+                        activeFocusOnTab: false
+                        hoverFocusEnabled: false
+                        text: root.actionLabel(row.actionName)
+                        visible: row.actionName.length > 0 && row.activeFocus
+                        enabled: row.modelData.enabled !== false
+                        busy: !!row.modelData.busy
+                        pointerMode: root.pointerMode
+                        onActivated: root.activateJob(row.modelData)
                     }
                 }
             }

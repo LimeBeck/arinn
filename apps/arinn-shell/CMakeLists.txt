@@ -10,7 +10,7 @@ add_subdirectory(background)
 add_subdirectory("${PROJECT_SOURCE_DIR}/platform/keyboard"
     "${CMAKE_CURRENT_BINARY_DIR}/platform-keyboard")
 
-qt_add_executable(arinn-shell main.cpp backend.cpp backend.h input_bindings.cpp input_bindings.h browser_catalog.cpp browser_catalog.h return_association.cpp return_association.h media_catalog.cpp media_catalog.h library_catalog.cpp library_catalog.h settings_catalog.cpp settings_catalog.h folder_browser.cpp folder_browser.h asset_images.cpp asset_images.h interface_sounds.cpp interface_sounds.h)
+qt_add_executable(arinn-shell main.cpp backend.cpp backend.h input_bindings.cpp input_bindings.h)
 target_sources(arinn-shell PRIVATE startup_home.cpp startup_home.h
     localization_manager.cpp localization_manager.h)
 qt_add_resources(arinn-shell ui PREFIX "/" FILES Main.qml)
@@ -35,13 +35,13 @@ target_compile_definitions(arinn-interface-sounds-test PRIVATE ARINN_INTERFACE_S
 add_test(NAME interface-sounds COMMAND arinn-interface-sounds-test)
 set_tests_properties(interface-sounds PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
-qt_add_executable(arinn-shell-test backend_test.cpp backend.cpp backend.h browser_catalog.cpp browser_catalog.h return_association.cpp return_association.h media_catalog.cpp media_catalog.h library_catalog.cpp library_catalog.h settings_catalog.cpp settings_catalog.h folder_browser.cpp folder_browser.h asset_images.cpp asset_images.h)
+qt_add_executable(arinn-shell-test backend_test.cpp backend.cpp backend.h)
 target_sources(arinn-shell-test PRIVATE localization_manager.cpp localization_manager.h)
 qt_add_resources(arinn-shell-test test_ui PREFIX "/" FILES Main.qml)
 target_link_libraries(arinn-shell-test PRIVATE arinn-session-lifecycle Qt6::Quick Qt6::Qml Qt6::DBus Qt6::Test)
 
 set(ARINN_PRESENTATION_FILES
-    ui/qmldir ui/Theme.qml ui/Focus.qml ui/InputMode.qml ui/UiText.qml ui/FontWeightAxis.qml ui/LogicalCanvas.qml
+    ui/qmldir ui/Theme.qml ui/Focus.qml ui/SeekSteps.qml ui/InputMode.qml ui/UiText.qml ui/FontWeightAxis.qml ui/LogicalCanvas.qml
     ui/Surface.qml ui/FocusRing.qml ui/ArtworkFocus.qml ui/CastLight.qml ui/ActionButton.qml ui/ContentCard.qml ui/AppTile.qml
     ui/ConfirmationDialog.qml ui/SideSheet.qml ui/IconButton.qml ui/ArtworkFrame.qml ui/CaptionedCard.qml
     ui/TextField.qml ui/TextFieldFrame.qml
@@ -59,7 +59,11 @@ qt_add_resources(arinn-shell ui_sounds PREFIX "/" BASE "${CMAKE_CURRENT_SOURCE_D
 
 # Development-only component gallery: no backend, bus registration or platform
 # actions. Screens and their states live in tests/ui/visual (#567).
-qt_add_executable(arinn-ui-gallery gallery/main.cpp keyboard_model.cpp keyboard_model.h)
+# QML components register through Q_COREAPP_STARTUP_FUNCTION. Link their
+# objects directly so archive extraction cannot discard startup hooks.
+add_library(arinn-keyboard-model OBJECT keyboard_model.cpp keyboard_model.h)
+target_link_libraries(arinn-keyboard-model PUBLIC Qt6::Qml)
+qt_add_executable(arinn-ui-gallery gallery/main.cpp)
 qt_add_resources(arinn-ui-gallery gallery_ui PREFIX "/" FILES
     gallery/Gallery.qml gallery/KeyboardGallery.qml
     ui/screens/browse/qmldir ui/screens/browse/BrowseView.qml
@@ -68,7 +72,7 @@ qt_add_resources(arinn-ui-gallery gallery_ui PREFIX "/" FILES
 target_link_libraries(arinn-ui-gallery PRIVATE Qt6::Quick)
 
 # The QML tests load screens directly; the keyboard panel needs its model.
-qt_add_executable(arinn-ui-test ../../tests/ui/main.cpp keyboard_model.cpp keyboard_model.h)
+qt_add_executable(arinn-ui-test ../../tests/ui/main.cpp)
 target_link_libraries(arinn-ui-test PRIVATE Qt6::QuickTest Qt6::Quick Qt6::Qml Qt6::Gui)
 # Each file runs in its own process: isolate QML singleton/input state and
 # keep the other screens running if one Qt Quick Test process aborts.
@@ -83,6 +87,21 @@ foreach(file IN LISTS ARINN_UI_TEST_FILES)
     set_tests_properties("ui-${suite}" PROPERTIES ENVIRONMENT
         "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
 endforeach()
+# The default suites exercise these controls in English. Repeat the
+# layout, focus and intent checks with the packaged Russian catalogue.
+function(arinn_russian_controls suite)
+    add_test(NAME "ui-${suite}-ru" COMMAND arinn-ui-test
+        -input "${PROJECT_SOURCE_DIR}/tests/ui/tst_${suite}.qml" ${ARGN})
+    set_tests_properties("ui-${suite}-ru" PROPERTIES ENVIRONMENT
+        "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;ARINN_UI_LOCALE=ru")
+endfunction()
+arinn_russian_controls(quick_menu QuickMenu::test_localized_controls_fit
+    QuickMenu::test_focus_follows_session_after_swap)
+arinn_russian_controls(player PlayerOsd::test_changedTracks PlayerOsd::test_seek_burst_and_reset)
+arinn_russian_controls(session Session::test_seek_focus_and_unavailable Session::test_seek_burst)
+arinn_russian_controls(browser BrowserTabs::test_literal_site_title)
+arinn_russian_controls(downloads Downloads::test_large_queue_updates_rows_by_id_only_while_visible)
+
 add_test(NAME focus-ownership COMMAND ${CMAKE_COMMAND}
     -DSHELL_DIR=${CMAKE_CURRENT_SOURCE_DIR}
     -P "${PROJECT_SOURCE_DIR}/tests/ui/check_focus_calls.cmake")
@@ -93,7 +112,7 @@ add_test(NAME focus-fill COMMAND ${Python3_EXECUTABLE}
     "${PROJECT_SOURCE_DIR}")
 
 # Exercise the production window binding against isolated lifecycle/daemon doubles.
-target_sources(arinn-session-lifecycle-test PRIVATE backend.cpp backend.h browser_catalog.cpp browser_catalog.h return_association.cpp return_association.h media_catalog.cpp media_catalog.h library_catalog.cpp library_catalog.h settings_catalog.cpp settings_catalog.h folder_browser.cpp folder_browser.h asset_images.cpp asset_images.h)
+target_sources(arinn-session-lifecycle-test PRIVATE backend.cpp backend.h)
 target_include_directories(arinn-session-lifecycle-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 qt_add_resources(arinn-session-lifecycle-test lifecycle_test_ui PREFIX "/" FILES Main.qml)
 target_link_libraries(arinn-session-lifecycle-test PRIVATE Qt6::Quick Qt6::Qml)
@@ -104,7 +123,7 @@ qt_add_executable(arinn-catalog-test catalog_test.cpp backend.cpp backend.h)
 target_link_libraries(arinn-catalog-test PRIVATE Qt6::DBus Qt6::Test)
 add_test(NAME application-catalog COMMAND dbus-run-session -- $<TARGET_FILE:arinn-catalog-test>)
 
-qt_add_executable(arinn-browser-catalog-test browser_catalog_test.cpp browser_catalog.cpp browser_catalog.h return_association.cpp return_association.h media_catalog.cpp media_catalog.h library_catalog.cpp library_catalog.h settings_catalog.cpp settings_catalog.h folder_browser.cpp folder_browser.h asset_images.cpp asset_images.h)
+qt_add_executable(arinn-browser-catalog-test browser_catalog_test.cpp)
 target_link_libraries(arinn-browser-catalog-test PRIVATE Qt6::DBus Qt6::Multimedia Qt6::Qml Qt6::Quick Qt6::Test)
 target_compile_definitions(arinn-browser-catalog-test PRIVATE
     ARINN_MAIN_QML="${CMAKE_CURRENT_SOURCE_DIR}/Main.qml")
@@ -165,8 +184,7 @@ foreach(target arinn-shell arinn-shell-test arinn-session-lifecycle-test)
     qt_add_resources(${target} player_screen PREFIX "/" FILES ${ARINN_PLAYER_FILES})
 endforeach()
 
-qt_add_executable(arinn-media-catalog-test media_catalog_test.cpp media_catalog.cpp media_catalog.h
-    browser_catalog.cpp browser_catalog.h return_association.cpp return_association.h library_catalog.cpp library_catalog.h settings_catalog.cpp settings_catalog.h folder_browser.cpp folder_browser.h asset_images.cpp asset_images.h)
+qt_add_executable(arinn-media-catalog-test media_catalog_test.cpp)
 target_link_libraries(arinn-media-catalog-test PRIVATE Qt6::DBus Qt6::Multimedia Qt6::Qml Qt6::Quick Qt6::Test)
 target_compile_definitions(arinn-media-catalog-test PRIVATE
     ARINN_MAIN_QML="${CMAKE_CURRENT_SOURCE_DIR}/Main.qml")
@@ -175,9 +193,7 @@ set_tests_properties(media-catalog PROPERTIES ENVIRONMENT
     "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
 
 # The quick menu in Main.qml with the real Backend and a fake daemon (ADR-0106).
-qt_add_executable(arinn-quick-menu-test quick_menu_test.cpp backend.cpp backend.h
-    media_catalog.cpp media_catalog.h browser_catalog.cpp browser_catalog.h return_association.cpp return_association.h
-    library_catalog.cpp library_catalog.h settings_catalog.cpp settings_catalog.h folder_browser.cpp folder_browser.h asset_images.cpp asset_images.h)
+qt_add_executable(arinn-quick-menu-test quick_menu_test.cpp backend.cpp backend.h)
 target_link_libraries(arinn-quick-menu-test PRIVATE Qt6::DBus Qt6::Multimedia Qt6::Qml Qt6::Quick Qt6::Test)
 target_compile_definitions(arinn-quick-menu-test PRIVATE
     ARINN_MAIN_QML="${CMAKE_CURRENT_SOURCE_DIR}/Main.qml")
@@ -187,9 +203,7 @@ set_tests_properties(quick-menu PROPERTIES ENVIRONMENT
 
 # The application launch screen in Main.qml with the real Backend and a fake
 # daemon that launches (spec §6.5, ADR-0110).
-qt_add_executable(arinn-launch-screen-test launch_screen_test.cpp backend.cpp backend.h
-    media_catalog.cpp media_catalog.h browser_catalog.cpp browser_catalog.h return_association.cpp return_association.h
-    library_catalog.cpp library_catalog.h settings_catalog.cpp settings_catalog.h folder_browser.cpp folder_browser.h asset_images.cpp asset_images.h)
+qt_add_executable(arinn-launch-screen-test launch_screen_test.cpp backend.cpp backend.h)
 target_link_libraries(arinn-launch-screen-test PRIVATE Qt6::DBus Qt6::Multimedia Qt6::Qml Qt6::Quick Qt6::Test)
 target_compile_definitions(arinn-launch-screen-test PRIVATE
     ARINN_MAIN_QML="${CMAKE_CURRENT_SOURCE_DIR}/Main.qml")
@@ -197,8 +211,7 @@ add_test(NAME launch-screen COMMAND dbus-run-session -- $<TARGET_FILE:arinn-laun
 set_tests_properties(launch-screen PROPERTIES ENVIRONMENT
     "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
 
-qt_add_executable(arinn-library-catalog-test library_catalog_test.cpp library_catalog.cpp library_catalog.h
-    media_catalog.cpp media_catalog.h browser_catalog.cpp browser_catalog.h return_association.cpp return_association.h settings_catalog.cpp settings_catalog.h folder_browser.cpp folder_browser.h asset_images.cpp asset_images.h)
+qt_add_executable(arinn-library-catalog-test library_catalog_test.cpp)
 target_link_libraries(arinn-library-catalog-test PRIVATE Qt6::DBus Qt6::Multimedia Qt6::Qml Qt6::Quick Qt6::Test)
 target_compile_definitions(arinn-library-catalog-test PRIVATE
     ARINN_MAIN_QML="${CMAKE_CURRENT_SOURCE_DIR}/Main.qml")
@@ -231,19 +244,9 @@ set_tests_properties(input-mode PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscree
 set_tests_properties(asset-images PROPERTIES ENVIRONMENT
     "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
 
-# Reuse the approved handoff asset unchanged, including its existing attribution.
-foreach(target arinn-shell arinn-shell-test arinn-ui-gallery arinn-ui-test arinn-session-lifecycle-test)
-    qt_add_resources(${target} brand PREFIX "/brand"
-        BASE "${PROJECT_SOURCE_DIR}/docs/design/handoff/assets"
-        FILES "${PROJECT_SOURCE_DIR}/docs/design/handoff/assets/arinn-mark.svg")
-endforeach()
-
 # The global on-screen keyboard (ADR-0105): the daemon client, the panel's
 # external mode and Main.qml's handling of Back, Home and a lock.
-qt_add_executable(arinn-external-keyboard-test external_keyboard_test.cpp
-    browser_catalog.cpp browser_catalog.h return_association.cpp return_association.h
-    media_catalog.cpp media_catalog.h library_catalog.cpp library_catalog.h
-    settings_catalog.cpp settings_catalog.h folder_browser.cpp folder_browser.h asset_images.cpp asset_images.h)
+qt_add_executable(arinn-external-keyboard-test external_keyboard_test.cpp)
 target_link_libraries(arinn-external-keyboard-test PRIVATE Qt6::DBus Qt6::Multimedia Qt6::Qml Qt6::Quick Qt6::Test)
 target_compile_definitions(arinn-external-keyboard-test PRIVATE
     ARINN_MAIN_QML="${CMAKE_CURRENT_SOURCE_DIR}/Main.qml"
@@ -255,6 +258,13 @@ set(ARINN_MAIN_QML_TEST_TARGETS
     arinn-shell-test arinn-session-lifecycle-test arinn-browser-catalog-test
     arinn-media-catalog-test arinn-library-catalog-test arinn-quick-menu-test
     arinn-launch-screen-test arinn-external-keyboard-test)
+# Reuse the approved handoff asset unchanged, including its existing attribution.
+foreach(target arinn-shell arinn-ui-gallery arinn-ui-test ${ARINN_MAIN_QML_TEST_TARGETS})
+    qt_add_resources(${target} brand PREFIX "/brand"
+        BASE "${PROJECT_SOURCE_DIR}/docs/design/handoff/assets"
+        FILES "${PROJECT_SOURCE_DIR}/docs/design/handoff/assets/arinn-mark.svg")
+endforeach()
+
 find_package(PkgConfig REQUIRED)
 # The session lifecycle test is declared in platform/session. Its Qt autogen
 # dependencies must be able to resolve this target from that directory too.
@@ -264,8 +274,6 @@ foreach(target arinn-shell arinn-ui-test ${ARINN_MAIN_QML_TEST_TARGETS})
     target_link_libraries(${target} PRIVATE PkgConfig::QRENCODE)
 endforeach()
 foreach(target ${ARINN_MAIN_QML_TEST_TARGETS})
-    target_sources(${target} PRIVATE interface_sounds.cpp interface_sounds.h)
-    target_link_libraries(${target} PRIVATE Qt6::Multimedia)
     qt_add_resources(${target} ui_sounds PREFIX "/" BASE "${CMAKE_CURRENT_SOURCE_DIR}"
         FILES ${ARINN_UI_SOUND_FILES})
 endforeach()
@@ -291,19 +299,28 @@ qt_add_executable(arinn-published-state-test published_state_client_test.cpp)
 target_link_libraries(arinn-published-state-test PRIVATE arinn-published-state Qt6::Test)
 add_test(NAME published-state COMMAND dbus-run-session -- $<TARGET_FILE:arinn-published-state-test>)
 
-foreach(target arinn-shell arinn-shell-test arinn-session-lifecycle-test
-    arinn-browser-catalog-test arinn-media-catalog-test arinn-library-catalog-test
-    arinn-quick-menu-test arinn-launch-screen-test arinn-external-keyboard-test)
-    target_link_libraries(${target} PRIVATE arinn-published-state)
-    target_sources(${target} PRIVATE activity_background.cpp activity_background.h music_catalog.cpp music_catalog.h music_room.cpp music_room.h)
-    target_link_libraries(${target} PRIVATE arinn-background-frame-gate)
-    target_sources(${target} PRIVATE browse_catalog.cpp browse_catalog.h
-        keyboard_model.cpp keyboard_model.h
-        download_catalog.cpp download_catalog.h input_mode.cpp input_mode.h
-        system_status.cpp system_status.h system_control.cpp system_control.h
-        system_about.cpp system_about.h
-        external_keyboard.cpp external_keyboard.h)
-    target_link_libraries(${target} PRIVATE arinn-keyboard-panel)
+# These sources use the same ABI and flags in Main.qml and its private-bus
+# tests. Keep fixtures, test-only macros and resources on the executables.
+add_library(arinn-shell-components OBJECT
+    activity_background.cpp activity_background.h
+    asset_images.cpp asset_images.h
+    browse_catalog.cpp browse_catalog.h browser_catalog.cpp browser_catalog.h
+    download_catalog.cpp download_catalog.h
+    external_keyboard.cpp external_keyboard.h
+    folder_browser.cpp folder_browser.h input_mode.cpp input_mode.h
+    interface_sounds.cpp interface_sounds.h
+    library_catalog.cpp library_catalog.h media_catalog.cpp media_catalog.h
+    music_catalog.cpp music_catalog.h music_room.cpp music_room.h
+    return_association.cpp return_association.h settings_catalog.cpp settings_catalog.h
+    system_about.cpp system_about.h system_control.cpp system_control.h
+    system_status.cpp system_status.h)
+target_link_libraries(arinn-shell-components PUBLIC Qt6::Quick Qt6::Multimedia
+    arinn-published-state arinn-background-frame-gate arinn-keyboard-panel)
+foreach(target arinn-shell ${ARINN_MAIN_QML_TEST_TARGETS})
+    target_link_libraries(${target} PRIVATE arinn-shell-components arinn-keyboard-model)
+endforeach()
+foreach(target arinn-ui-test arinn-ui-gallery)
+    target_link_libraries(${target} PRIVATE arinn-keyboard-model)
 endforeach()
 foreach(target arinn-shell arinn-shell-test arinn-session-lifecycle-test)
     qt_add_resources(${target} downloads_screen PREFIX "/" FILES
@@ -341,9 +358,8 @@ target_link_libraries(arinn-activity-background-test PRIVATE arinn-background-fr
 add_test(NAME activity-background COMMAND dbus-run-session -- $<TARGET_FILE:arinn-activity-background-test>)
 set_tests_properties(activity-background PROPERTIES ENVIRONMENT
     "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
-qt_add_executable(arinn-keyboard-model-test keyboard_model_test.cpp
-    keyboard_model.cpp keyboard_model.h)
-target_link_libraries(arinn-keyboard-model-test PRIVATE Qt6::Qml Qt6::Test)
+qt_add_executable(arinn-keyboard-model-test keyboard_model_test.cpp)
+target_link_libraries(arinn-keyboard-model-test PRIVATE arinn-keyboard-model Qt6::Test)
 add_test(NAME keyboard-model COMMAND arinn-keyboard-model-test)
 
 qt_add_executable(arinn-browse-catalog-test browse_catalog_test.cpp browse_catalog.cpp browse_catalog.h)
@@ -377,8 +393,8 @@ qt_add_executable(arinn-translations-test translations_test.cpp)
 target_link_libraries(arinn-translations-test PRIVATE Qt6::Core Qt6::Test)
 add_test(NAME translations COMMAND arinn-translations-test)
 qt_add_executable(arinn-localization-manager-test localization_manager_test.cpp
-    localization_manager.cpp localization_manager.h keyboard_model.cpp keyboard_model.h)
-target_link_libraries(arinn-localization-manager-test PRIVATE Qt6::Quick Qt6::Test)
+    localization_manager.cpp localization_manager.h)
+target_link_libraries(arinn-localization-manager-test PRIVATE arinn-keyboard-model Qt6::Quick Qt6::Test)
 target_compile_definitions(arinn-localization-manager-test PRIVATE
     ARINN_LRELEASE_BINARY="$<TARGET_FILE:Qt6::lrelease>"
     ARINN_SHELL_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}")

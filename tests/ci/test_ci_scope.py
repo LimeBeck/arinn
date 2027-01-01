@@ -115,7 +115,11 @@ class ScopedPullRequestTest(unittest.TestCase):
             "README.md": ("docs", "false", "false", "false"),
             "docs/site/index.html": ("website", "false", "true", "false"),
             "tests/ui/visual/capture.qml": ("visual", "false", "true", "true"),
-            "apps/arinn-shell/ui/HomeView.qml": ("full", "true", "false", "false"),
+            "apps/arinn-shell/ui/HomeView.qml": ("full", "true", "false", "true"),
+            "apps/arinn-shell/ui/screens/player/PlayerView.qml": ("full", "true", "false", "true"),
+            "apps/arinn-shell/Main.qml": ("full", "true", "false", "true"),
+            "apps/arinn-shell/i18n/arinn_ru.ts": ("full", "true", "false", "true"),
+            "apps/arinn-shell/main.cpp": ("full", "true", "false", "false"),
         }
         for path, (selected, native, website, visual) in expected.items():
             with self.subTest(path=path), tempfile.TemporaryDirectory() as directory:

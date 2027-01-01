@@ -1146,3 +1146,15 @@ fn long_import_paths_obey_the_dbus_body_limit_as_well_as_the_count_limit() {
         );
     }
 }
+
+#[tokio::test]
+async fn invalid_config_blocks_new_imports_but_keeps_a_pinned_target() {
+    let f = Fixture::new(vec![]).await;
+    assert_eq!(f.core.import_library("").await.unwrap().0, "library");
+    std::fs::write(f.core.paths.config.join("config.toml"), "[").unwrap();
+    assert_eq!(
+        f.core.import_library("").await,
+        Err(ErrorCode::InvalidArgument)
+    );
+    assert_eq!(f.core.import_library("library").await.unwrap().0, "library");
+}

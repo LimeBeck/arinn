@@ -112,16 +112,24 @@ fn spawn(unit: &mut Unit) -> std::io::Result<()> {
     unit.retry_at = None;
     Ok(())
 }
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "org.freedesktop.systemd1")]
+enum UnitError {
+    NoSuchUnit(String),
+    #[zbus(error)]
+    ZBus(zbus::Error),
+}
+
 struct Manager {
     units: Shared,
 }
 #[zbus::interface(name = "org.freedesktop.systemd1.Manager")]
 impl Manager {
-    async fn get_unit(&self, name: &str) -> zbus::fdo::Result<OwnedObjectPath> {
+    async fn get_unit(&self, name: &str) -> Result<OwnedObjectPath, UnitError> {
         if self.units.lock().await.contains_key(name) {
             Ok(path(name))
         } else {
-            Err(zbus::fdo::Error::UnknownObject("missing".into()))
+            Err(UnitError::NoSuchUnit("missing".into()))
         }
     }
     #[zbus(name = "GetUnitByPID")]

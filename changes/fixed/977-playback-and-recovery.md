@@ -1,0 +1,4 @@
+- Keep the selected audio track, subtitle, media session and download in focus as lists change. Show the seek step, accumulate rapid presses, display tab titles literally and keep Russian quick-menu controls readable.
+- Restore navigation after an application fails to open or a library card disappears. Check an existing window's activation before dismissing Home.
+- Retain the last complete media view during a temporary read failure, retry browser snapshots, and report invalid settings or unconfirmed provider shutdowns before restarting.
+- Avoid rebuilding hidden download rows, truncate long download titles safely and include the SVG image plugin in Debian installations.

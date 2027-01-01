@@ -175,9 +175,11 @@ TestCase {
         compare(seeks.count, 1);
         compare(seeks.signalArguments[0][0], 75000000);
         keyClick(Qt.Key_Left);
-        compare(seeks.count, 2);
-        compare(seeks.signalArguments[1][0], 55000000);
+        tryCompare(seeks, "count", 2);
+        // Reverse the unacknowledged step from 75 s, not the last sample.
+        compare(seeks.signalArguments[1][0], 65000000);
         compare(view.positionUs, 65000000);
+        view.sessionId = "second";
         view.positionUs = 0;
         keyClick(Qt.Key_Left);
         compare(seeks.count, 2);
@@ -365,5 +367,44 @@ TestCase {
         const plate = findChild(plain, "artworkPlate");
         verify(plate !== null);
         verify(Qt.colorEqual(plate.color, Ui.Theme.plate));
+    }
+
+    function test_seek_focus_and_unavailable() {
+        focused("action-play")
+        const track = child("seekTrack")
+        const before = grabImage(track)
+        keyClick(Qt.Key_Up)
+        focused("seekTrack")
+        wait(60)
+        verify(!before.equals(grabImage(track)))
+        view.availableActions = ["play", "pause"]
+        focused("action-play")
+        keyClick(Qt.Key_Up)
+        focused("action-play")
+        keyClick(Qt.Key_Return)
+        compare(pauses.count, 1)
+    }
+    function test_seek_burst() {
+        focused("action-play")
+        keyClick(Qt.Key_Up)
+        for (let i = 0; i < 3; ++i) keyClick(Qt.Key_Right)
+        tryVerify(() => seeks.count > 1)
+        compare(seeks.signalArguments[seeks.count - 1][0], 95000000)
+        view.operationState = "Timeout"
+        keyClick(Qt.Key_Left)
+        compare(seeks.signalArguments[seeks.count - 1][0], 55000000)
+    }
+
+    function test_pending_seek_is_scoped_to_registration() {
+        focused("action-play")
+        view.sessionId = "session:before"
+        keyClick(Qt.Key_Up)
+        focused("seekTrack")
+        keyClick(Qt.Key_Right)
+        keyClick(Qt.Key_Right)
+        compare(seeks.count, 1)
+        view.sessionId = "session:after"
+        wait(300)
+        compare(seeks.count, 1)
     }
 }

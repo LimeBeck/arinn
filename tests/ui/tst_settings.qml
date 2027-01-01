@@ -839,7 +839,7 @@ TestCase {
         keyClick(Qt.Key_PageDown);
         focused("option-6");
         compare(child("optionPosition").text, "7 of 8");
-        keyClick(Qt.Key_ChannelUp);
+        realKeys.send(view, Qt.Key_ChannelUp);
         focused("option-0");
         keyClick(Qt.Key_Escape);
         compare(changes.count, 0);

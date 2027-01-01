@@ -578,4 +578,38 @@ TestCase {
         tryCompare(view, "hoverFocusEnabled", true);
         verify(insideView(view.Window.window.activeFocusItem));
     }
+
+    function test_large_queue_updates_rows_by_id_only_while_visible() {
+        const rows = [];
+        for (let i = 0; i < 100; ++i)
+            rows.push({id: "test" + i, state: "downloading", progress: 0.1, availableActions: ["pause"]});
+        view.jobs = rows;
+        tryVerify(() => findChild(view, "job-test0") !== null);
+        verify(view.focusJob(99));
+        const last = child("job-test99");
+        rows[0] = Object.assign({}, rows[0], {progress: 0.7});
+        view.jobs = rows.slice();
+        wait(0);
+        compare(child("job-test99"), last);
+        verify(last.activeFocus);
+        compare(findChild(view, "job-test50"), null);
+        view.visible = false;
+        view.jobs = [{id: "hidden", state: "queued"}].concat(rows);
+        wait(0);
+        compare(findChild(view, "job-hidden"), null);
+        view.visible = true;
+        tryVerify(() => findChild(view, "job-test99")?.activeFocus === true);
+        keyClick(Qt.Key_Return);
+        compare(pauses.signalArguments[0][0], "test99");
+    }
+
+    function test_hovering_removed_row_does_not_run_in_destroyed_context() {
+        failOnWarning(/.*(TypeError|ReferenceError|delayed function evaluation).*/);
+        const row = child("job-waiting");
+        mouseMove(row, 40, 40);
+        view.pointerMode = true;
+        view.jobs = [view.jobs[0]];
+        wait(0);
+        focused("job-active");
+    }
 }

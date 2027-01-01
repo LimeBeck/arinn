@@ -1103,3 +1103,11 @@ async fn lazy_descriptions_are_optional_bounded_and_revision_fenced() {
     let (result, ()) = tokio::join!(api.get_description(&f.generation, 1, "film-1"), change);
     assert!(error_name(result).ends_with("Conflict"));
 }
+
+#[tokio::test]
+async fn invalid_config_does_not_pick_the_first_ready_player() {
+    let f = Fixture::new(false, true).await;
+    assert_eq!(f.core.media_opener().await.unwrap().0, "player");
+    std::fs::write(f.core.paths.config.join("config.toml"), "[").unwrap();
+    assert_eq!(f.core.media_opener().await, Err(ErrorCode::InvalidArgument));
+}

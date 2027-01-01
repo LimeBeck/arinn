@@ -274,6 +274,21 @@ private slots:
                          QDBusConnection::UnregisterTree);
   }
 
+  void failedHandoffRecoversWindowAndDialogFocus() {
+    QVERIFY(starting("alpha", "Alpha"));
+    QQuickWindow other;
+    other.show();
+    other.requestActivate();
+    QTRY_VERIFY(!window->isActive());
+    QVERIFY(failed("alpha", "Alpha"));
+    QVERIFY(window->isActive());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_VERIFY(!overlay->isVisible());
+    QTRY_VERIFY(focusIn(home));
+    QVERIFY(window->activeFocusItem()->isVisible());
+    QVERIFY(window->activeFocusItem()->isEnabled());
+  }
+
   // A failure dialog that covered a visible "Starting B…" returns to it on
   // Back (§6.1).
   void aCoveredStartingScreenComesBack() {

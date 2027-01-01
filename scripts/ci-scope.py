@@ -54,6 +54,16 @@ def is_visual(path: str) -> bool:
     ))
 
 
+def changes_shell_ui(path: str) -> bool:
+    # Runtime UI edits still require the full native job. Only the extra
+    # render step shares the visual-fixture allowlist.
+    return known_path(path) and (
+        path == "apps/arinn-shell/Main.qml"
+        or (path.startswith("apps/arinn-shell/ui/") and path.endswith((".qml", ".js", "/qmldir", ".ttf")))
+        or (path.startswith("apps/arinn-shell/i18n/") and path.endswith(".ts"))
+    )
+
+
 def docs_only(paths: list[str]) -> bool:
     return bool(paths) and all(is_doc(path) for path in paths)
 
@@ -107,7 +117,7 @@ def main() -> int:
         "native": selected == "full",
         # Mixed native changes retain the relevant site/render checks too.
         "website": unknown_diff or (pull_request and any(is_site(path) or is_visual(path) for path in paths or [])),
-        "visual": unknown_diff or (pull_request and any(is_visual(path) for path in paths or [])),
+        "visual": unknown_diff or (pull_request and any(is_visual(path) or changes_shell_ui(path) for path in paths or [])),
         "package": selected == "full" and package(pull_request),
     }
     lines = [f"scope={selected}", *(f"{key}={str(value).lower()}" for key, value in flags.items())]
